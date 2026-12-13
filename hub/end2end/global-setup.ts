@@ -304,6 +304,8 @@ export default async function globalSetup() {
   process.env.E2E_BASE_URL = BASE;
   process.env.E2E_PROBE_ID = record.id;
   process.env.E2E_PROBE_LOG = path.join(probeDir, "blentinel_probe.log");
+  // The probe binary, for tests that enroll probes of their own.
+  process.env.E2E_PROBE_EXE = PROBE;
 
   return async () => {
     probe.kill();
