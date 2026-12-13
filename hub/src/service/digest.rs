@@ -15,7 +15,7 @@ use chrono_tz::Tz;
 use crate::model::{ChannelKind, CompanyScope, DigestSettings, Status, TestResult, duration_text};
 use crate::service::maintenance::zone;
 use crate::service::notify::Delivery;
-use crate::storage::{Storage, StoredIncident, UptimeRange};
+use crate::storage::{PROBE_ACTIVE, Storage, StoredIncident, UptimeRange};
 
 /// The longest list of closed incidents a digest shows.
 const MAX_CLOSED: usize = 20;
@@ -92,6 +92,8 @@ pub async fn gather(store: &dyn Storage, now: DateTime<Utc>) -> Result<Facts> {
             continue;
         }
         let name = match store.probe_record(&probe.probe_id).await? {
+            // Deleted: not watched any more, so not silent (D-116).
+            Some(r) if r.state != PROBE_ACTIVE => continue,
             Some(r) if !r.name.is_empty() => r.name,
             _ => crate::model::short_probe_id(&probe.probe_id).to_string(),
         };
@@ -412,6 +414,7 @@ mod tests {
             reminders: 0,
             last_reminded_at: None,
             escalated_at: None,
+            recovered: true,
         }
     }
 

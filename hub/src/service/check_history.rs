@@ -184,7 +184,8 @@ pub fn totals(buckets: &[CheckBucket]) -> StatusCounts {
 }
 
 /// How many incidents opened in `[from, to)`, and the average length of
-/// those that closed in it (MTTR, in seconds).
+/// those that recovered in it (MTTR, in seconds). One that ended because its
+/// probe or check was deleted didn't recover (D-116).
 pub fn incident_stats(
     incidents: &[StoredIncident],
     from: DateTime<Utc>,
@@ -194,6 +195,7 @@ pub fn incident_stats(
     let opened = incidents.iter().filter(|i| within(i.opened_at)).count();
     let lengths: Vec<i64> = incidents
         .iter()
+        .filter(|i| i.recovered)
         .filter_map(|i| {
             let closed = i.closed_at.filter(|at| within(*at))?;
             Some((closed - i.opened_at).num_seconds())
@@ -302,6 +304,7 @@ mod tests {
             reminders: 0,
             last_reminded_at: None,
             escalated_at: None,
+            recovered: true,
         }
     }
 
@@ -361,6 +364,24 @@ mod tests {
         assert_eq!(count, 3);
         assert_eq!(mttr, Some((7200 + 600) / 2));
         assert_eq!(incident_stats(&[], from, to), (0, None));
+    }
+
+    #[test]
+    fn an_incident_ended_by_a_deletion_counts_but_is_not_a_recovery() {
+        let (from, to) = (t("2026-03-01T00:00:00Z"), t("2026-03-02T00:00:00Z"));
+        let recovered = incident("2026-03-01T10:00:00Z", Some("2026-03-01T10:10:00Z"));
+        let deleted = StoredIncident {
+            recovered: false,
+            ..incident("2026-03-01T11:00:00Z", Some("2026-03-01T15:00:00Z"))
+        };
+        let (count, mttr) = incident_stats(&[recovered, deleted.clone()], from, to);
+        assert_eq!(count, 2, "both opened");
+        assert_eq!(
+            mttr,
+            Some(600),
+            "the deleted probe's 4 hours aren't a repair time"
+        );
+        assert_eq!(incident_stats(&[deleted], from, to), (1, None));
     }
 
     #[test]

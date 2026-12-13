@@ -150,7 +150,7 @@ pub async fn admin_delete_company_data(
 ) -> ApiResult<Json<Value>> {
     let store = state.storage.get();
     store
-        .delete_company_reports(&body.company_id)
+        .delete_company_data(&body.company_id)
         .await
         .map_err(|e| {
             ApiError::internal(
@@ -174,72 +174,15 @@ pub async fn admin_delete_probe_data(
 ) -> ApiResult<Json<Value>> {
     let store = state.storage.get();
     let company = store.probe_company(&body.probe_id).await.ok().flatten();
-    store
-        .delete_probe_reports(&body.probe_id)
-        .await
-        .map_err(|e| {
-            ApiError::internal(&format!("admin_delete_probe_data({})", body.probe_id), e)
-        })?;
-    record_probe_event(
-        &state,
-        &me,
-        &info,
-        action::DATA_DELETE_PROBE,
-        &body.probe_id,
-        company,
-    )
-    .await;
-    Ok(success())
-}
-
-/// Audit an action on a probe, with its company (looked up before the action).
-async fn record_probe_event(
-    state: &AppState,
-    me: &CurrentUser,
-    info: &RequestInfo,
-    what: &'static str,
-    probe_id: &str,
-    company: Option<String>,
-) {
-    let mut event = Event::new(what).target("probe", probe_id);
+    store.delete_probe_data(&body.probe_id).await.map_err(|e| {
+        ApiError::internal(&format!("admin_delete_probe_data({})", body.probe_id), e)
+    })?;
+    let mut event = Event::new(action::DATA_DELETE_PROBE).target("probe", &body.probe_id);
     if let Some(company) = company {
         event = event.company(company);
     }
     let actor = Actor::user(&me.user, info.client_ip);
-    audit::record(
-        state.storage.get().as_ref(),
-        &actor,
-        event,
-        state.clock.now(),
-    )
-    .await;
-}
-
-pub async fn admin_remove_probe(
-    State(state): State<AppState>,
-    info: RequestInfo,
-    me: CurrentUser,
-    ApiJson(body): ApiJson<ProbeIdBody>,
-) -> ApiResult<Json<Value>> {
-    let store = state.storage.get();
-    let company = store.probe_company(&body.probe_id).await.ok().flatten();
-    store
-        .remove_probe(&body.probe_id)
-        .await
-        .map_err(|e| ApiError::internal(&format!("admin_remove_probe({})", body.probe_id), e))?;
-    store
-        .delete_probe_record(&body.probe_id)
-        .await
-        .map_err(|e| ApiError::internal(&format!("admin_remove_probe({})", body.probe_id), e))?;
-    record_probe_event(
-        &state,
-        &me,
-        &info,
-        action::PROBE_REMOVE,
-        &body.probe_id,
-        company,
-    )
-    .await;
+    audit::record(store.as_ref(), &actor, event, state.clock.now()).await;
     Ok(success())
 }
 

@@ -232,6 +232,22 @@ pub async fn scoped_record(
     Ok(record)
 }
 
+/// The probe, as [`scoped_record`], if it isn't deleted (D-116): a deleted
+/// probe's settings and checks stay as they were, with its history.
+pub async fn active_record(
+    store: &dyn Storage,
+    scope: &CompanyScope,
+    id: &str,
+) -> ProbeResult<ProbeRecord> {
+    let record = scoped_record(store, scope, id).await?;
+    if !record.is_active() {
+        return Err(invalid(
+            "the probe is deleted: its settings and checks stay as they were",
+        ));
+    }
+    Ok(record)
+}
+
 /// Rename, move to another site of its company, set its report interval.
 pub async fn update_probe(
     store: &dyn Storage,
@@ -239,7 +255,7 @@ pub async fn update_probe(
     id: &str,
     request: &UpdateProbeRequest,
 ) -> ProbeResult<ProbeRecord> {
-    scoped_record(store, scope, id).await?;
+    active_record(store, scope, id).await?;
     let (name, site_id) = (request.name.trim(), request.site_id.as_str());
     if name.is_empty() {
         return Err(invalid("the probe name can't be empty"));
@@ -256,14 +272,38 @@ pub async fn update_probe(
     scoped_record(store, scope, id).await
 }
 
-pub async fn revoke_probe(
+/// Delete the probe (D-116): stop monitoring it, for good, and keep what it
+/// sent, owned by its company. Its open incidents end now, by `by`, not as
+/// recoveries. Deleting it again is refused; purging it later is not.
+pub async fn delete_probe(
+    store: &dyn Storage,
+    scope: &CompanyScope,
+    id: &str,
+    by: &str,
+    now: DateTime<Utc>,
+) -> ProbeResult<ProbeRecord> {
+    let record = scoped_record(store, scope, id).await?;
+    let ended = crate::service::incidents::ended_by_deletion("probe", by, now);
+    if !store.delete_probe(id, &ended).await? {
+        return Err(invalid("the probe is deleted already"));
+    }
+    Ok(record)
+}
+
+/// Purge the probe (D-116): stop monitoring it, for good (if it isn't
+/// deleted already), and erase everything collected from it. Only the
+/// revoked registration stays, so the hub still refuses its key. Offline
+/// copies (archives, backups, exported reports) and the audit log stay.
+pub async fn purge_probe(
     store: &dyn Storage,
     scope: &CompanyScope,
     id: &str,
     now: DateTime<Utc>,
 ) -> ProbeResult<ProbeRecord> {
     let record = scoped_record(store, scope, id).await?;
-    store.revoke_probe_record(id, now).await?;
+    if !store.purge_probe(id, now).await? {
+        return Err(ProbeError::NotFound);
+    }
     Ok(record)
 }
 

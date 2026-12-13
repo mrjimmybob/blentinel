@@ -1,6 +1,7 @@
 //! A company's probes and enrollment codes (M2-01, D-47): the probe list
-//! (rename, move to another site, revoke), "Add probe" (a code shown once),
-//! and the codes still waiting to be used.
+//! (rename, move to another site, delete, purge: D-116), the probes deleted
+//! (their history, purge), "Add probe" (a code shown once), and the codes
+//! still waiting to be used.
 
 use leptos::prelude::*;
 
@@ -15,13 +16,56 @@ use crate::model::{
     CreatedCode, EnrollmentCodeInfo, Permission, ProbeDownload, ProbeInfo, SiteInfo,
 };
 
+/// Deleting or purging a probe, waiting for the user to confirm it.
+#[derive(Clone)]
+struct Pending {
+    title: &'static str,
+    message: String,
+    url: String,
+    button: &'static str,
+}
+
+impl Pending {
+    /// Delete (D-116): revoked for good, everything it sent kept.
+    fn delete(probe: &ProbeInfo) -> Self {
+        Self {
+            title: "Delete probe",
+            message: format!(
+                "Delete \"{}\"? Its key is refused from now on, and it leaves the dashboard, \
+                 Problems and alerts; its open incidents end now. Everything it sent stays, \
+                 listed under Deleted probes. To monitor the machine again, enroll it anew.",
+                probe.name
+            ),
+            url: format!("/api/probes/{}/delete", probe.id),
+            button: "Delete",
+        }
+    }
+
+    /// Purge (D-116): revoked for good, everything it sent deleted.
+    fn purge(probe: &ProbeInfo) -> Self {
+        Self {
+            title: "Purge probe",
+            message: format!(
+                "Purge \"{}\"? Its checks, results, history, incidents, silences and \
+                 maintenance windows are deleted, and its key is refused from now on. \
+                 Only its name stays, so the key stays refused. This can't be undone \
+                 (archives, backups and the audit log keep what they hold).",
+                probe.name
+            ),
+            url: format!("/api/probes/{}/purge", probe.id),
+            button: "Purge for good",
+        }
+    }
+}
+
 #[component]
 pub(crate) fn CompanyProbes(company_id: String, sites: Vec<SiteInfo>) -> impl IntoView {
     let me = Me::current();
     let can_manage = Signal::derive(move || me.can(Permission::ManageCompanies));
-    let can_revoke = Signal::derive(move || me.can(Permission::ManageData));
+    let can_remove = Signal::derive(move || me.can(Permission::ManageData));
     let refresh = RwSignal::new(0u32);
     let error = RwSignal::new(String::new());
+    let pending = RwSignal::new(None::<Pending>);
     let adding = RwSignal::new(false);
     let issued = RwSignal::new(None::<CreatedCode>);
     // Every probe belongs to a site: Add probe waits for the first one.
@@ -116,25 +160,63 @@ pub(crate) fn CompanyProbes(company_id: String, sites: Vec<SiteInfo>) -> impl In
                 </div>
             })}
             {move || -> AnyView {
-                let list = probes.get().unwrap_or_default();
-                if list.is_empty() {
+                let (active, _): (Vec<_>, Vec<_>) =
+                    probes.get().unwrap_or_default().into_iter().partition(|p| p.state == "active");
+                if active.is_empty() {
                     return view! { <p class="info-text">"No probes yet. Use Add probe to enroll one."</p> }.into_any();
                 }
                 view! {
                     <table class="admin-table probes-table">
                         <thead>
                             <tr>
-                                <th>"Name"</th><th>"Site"</th><th>"State"</th><th>"Host"</th>
+                                <th>"Name"</th><th>"Site"</th><th>"Host"</th>
                                 <th>"Version"</th><th>"Last report"</th><th></th>
                             </tr>
                         </thead>
                         <tbody>
-                            {list.into_iter().map(|probe| view! {
-                                <ProbeRecordRow probe=probe sites=sites.get_value() can_manage=can_manage can_revoke=can_revoke act=act/>
+                            {active.into_iter().map(|probe| view! {
+                                <ProbeRecordRow probe=probe sites=sites.get_value() can_manage=can_manage can_remove=can_remove act=act pending=pending/>
                             }).collect_view()}
                         </tbody>
                     </table>
                 }.into_any()
+            }}
+            {move || {
+                let deleted: Vec<_> =
+                    probes.get().unwrap_or_default().into_iter().filter(|p| p.state != "active").collect();
+                (!deleted.is_empty()).then(|| view! {
+                    <h3 class="subsection">"Deleted probes"</h3>
+                    <p class="info-text">"Not monitored, and their keys are refused. What they sent stays readable on their pages until purged."</p>
+                    <table class="admin-table probes-table">
+                        <thead>
+                            <tr><th>"Name"</th><th>"Site"</th><th>"Enrolled"</th><th>"Last report"</th><th></th></tr>
+                        </thead>
+                        <tbody>
+                            {deleted.into_iter().map(|probe| {
+                                let purge = Pending::purge(&probe);
+                                view! {
+                                    <tr class="inactive">
+                                        <td><a href=format!("/probes/{}", probe.id)>{probe.name.clone()}</a></td>
+                                        <td>{probe.site_name.clone()}</td>
+                                        <td>{fmt_ts(&probe.enrolled_at)}</td>
+                                        <td>{probe.last_seen_at.as_deref().map(fmt_ts).unwrap_or_else(|| "never".into())}</td>
+                                        <td class="row-actions">
+                                            <Show when=move || can_remove.get()>
+                                                {
+                                                    let purge = purge.clone();
+                                                    view! {
+                                                        <button class="btn btn-danger btn-sm"
+                                                            on:click=move |_| pending.set(Some(purge.clone()))>"Purge"</button>
+                                                    }
+                                                }
+                                            </Show>
+                                        </td>
+                                    </tr>
+                                }
+                            }).collect_view()}
+                        </tbody>
+                    </table>
+                })
             }}
             {move || {
                 let pending = codes.get().unwrap_or_default();
@@ -171,6 +253,24 @@ pub(crate) fn CompanyProbes(company_id: String, sites: Vec<SiteInfo>) -> impl In
         </div>
         {move || adding.get().then(|| view! {
             <AddProbeDialog company_id=company.get_value() sites=sites.get_value() adding=adding issued=issued reload=reload error=error/>
+        })}
+        {move || pending.get().map(|p| {
+            let url = p.url.clone();
+            view! {
+                <div class="modal-overlay" on:click=move |_| pending.set(None)>
+                    <div class="modal" on:click=|e| e.stop_propagation()>
+                        <h3>{p.title}</h3>
+                        <p>{p.message.clone()}</p>
+                        <div class="modal-actions">
+                            <button class="btn btn-secondary" on:click=move |_| pending.set(None)>"Cancel"</button>
+                            <button class="btn btn-danger" on:click=move |_| {
+                                pending.set(None);
+                                act(url.clone(), "{}".into());
+                            }>{p.button}</button>
+                        </div>
+                    </div>
+                </div>
+            }
         })}
     }
 }
@@ -227,23 +327,24 @@ fn InstallCommands(code: String, hub_url: String) -> impl IntoView {
     }
 }
 
-/// One probe: rename or move (in place), revoke.
+/// One active probe: rename or move (in place), delete, purge.
 #[component]
 #[cfg_attr(feature = "ssr", allow(unused_variables))] // handlers are browser-only
 fn ProbeRecordRow(
     probe: ProbeInfo,
     sites: Vec<SiteInfo>,
     can_manage: Signal<bool>,
-    can_revoke: Signal<bool>,
+    can_remove: Signal<bool>,
     act: impl Fn(String, String) + Copy + Send + Sync + 'static,
+    pending: RwSignal<Option<Pending>>,
 ) -> impl IntoView {
+    let (delete, purge) = (Pending::delete(&probe), Pending::purge(&probe));
     let editing = RwSignal::new(false);
     let name = RwSignal::new(probe.name.clone());
     let site = RwSignal::new(probe.site_id.clone());
     let id = StoredValue::new(probe.id.clone());
     // Not edited here: kept as it is (the probe's page sets it).
     let interval_secs = probe.interval_secs;
-    let revoked = probe.state != "active";
     #[cfg(not(feature = "ssr"))]
     let (on_name, on_site) = (
         move |ev| name.set(input_value(&ev)),
@@ -273,7 +374,7 @@ fn ProbeRecordRow(
         .join(" · ");
 
     view! {
-        <tr class:inactive=revoked>
+        <tr>
             {move || if editing.get() {
                 view! {
                     <td><input type="text" name="probe_name" prop:value=move || name.get() on:input=on_name/></td>
@@ -289,7 +390,6 @@ fn ProbeRecordRow(
                     <td>{probe.site_name.clone()}</td>
                 }.into_any()
             }}
-            <td>{if revoked { "Revoked" } else { "Active" }}</td>
             <td class="probe-host">{host.clone()}</td>
             <td title=probe.update_failed.as_ref().map(|f| format!("{} not installed: {}", f.version, f.error))>
                 {probe.probe_version.clone().unwrap_or_default()}
@@ -297,7 +397,7 @@ fn ProbeRecordRow(
             </td>
             <td>{probe.last_seen_at.as_deref().map(fmt_ts).unwrap_or_else(|| "never".into())}</td>
             <td class="row-actions">
-                <Show when=move || can_manage.get() && !revoked>
+                <Show when=move || can_manage.get()>
                     {move || if editing.get() {
                         view! {
                             <button class="btn btn-primary btn-sm" on:click=move |_| save()>"Save"</button>
@@ -309,10 +409,16 @@ fn ProbeRecordRow(
                         }.into_any()
                     }}
                 </Show>
-                <Show when=move || can_revoke.get() && !revoked>
-                    <button class="btn btn-danger btn-sm" on:click=move |_| {
-                        act(format!("/api/probes/{}/revoke", id.get_value()), "{}".into())
-                    }>"Revoke"</button>
+                <Show when=move || can_remove.get()>
+                    {
+                        let (delete, purge) = (delete.clone(), purge.clone());
+                        view! {
+                            <button class="btn btn-warning btn-sm"
+                                on:click=move |_| pending.set(Some(delete.clone()))>"Delete"</button>
+                            <button class="btn btn-danger btn-sm"
+                                on:click=move |_| pending.set(Some(purge.clone()))>"Purge"</button>
+                        }
+                    }
                 </Show>
             </td>
         </tr>

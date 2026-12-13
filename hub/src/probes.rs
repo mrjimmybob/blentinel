@@ -21,6 +21,7 @@ use crate::model::{
 use crate::service::audit::{self, Actor, Event, action};
 use crate::service::checks;
 use crate::service::probes::{self, EnrollError, HubIdentity, ProbeError};
+use crate::storage::ProbeRecord;
 
 impl From<ProbeError> for ApiError {
     fn from(error: ProbeError) -> Self {
@@ -181,8 +182,9 @@ pub async fn update(
     Ok(Json(json!({ "success": true })))
 }
 
-/// `POST /api/probes/{id}/revoke`: refuse its reports from now on.
-pub async fn revoke(
+/// `POST /api/probes/{id}/delete`: stop monitoring it for good, keep its
+/// data (D-116).
+pub async fn delete(
     State(state): State<AppState>,
     info: RequestInfo,
     me: CurrentUser,
@@ -190,19 +192,47 @@ pub async fn revoke(
 ) -> ApiResult<Json<Value>> {
     let store = state.storage.get();
     let now = state.clock.now();
-    let record = probes::revoke_probe(store.as_ref(), &me.user.effective_scope(), &id, now).await?;
-    let event = Event::new(action::PROBE_REVOKE)
-        .target("probe", &id)
+    let scope = me.user.effective_scope();
+    let record = probes::delete_probe(store.as_ref(), &scope, &id, &me.user.username, now).await?;
+    record_lifecycle(&state, &me, &info, action::PROBE_DELETE, &record).await;
+    Ok(Json(json!({ "success": true })))
+}
+
+/// `POST /api/probes/{id}/purge`: stop monitoring it for good and erase
+/// everything collected from it (D-116). Can't be undone.
+pub async fn purge(
+    State(state): State<AppState>,
+    info: RequestInfo,
+    me: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let store = state.storage.get();
+    let now = state.clock.now();
+    let scope = me.user.effective_scope();
+    let record = probes::purge_probe(store.as_ref(), &scope, &id, now).await?;
+    record_lifecycle(&state, &me, &info, action::PROBE_PURGE, &record).await;
+    Ok(Json(json!({ "success": true })))
+}
+
+/// Audit a Delete or Purge of `record`'s probe.
+async fn record_lifecycle(
+    state: &AppState,
+    me: &CurrentUser,
+    info: &RequestInfo,
+    what: &'static str,
+    record: &ProbeRecord,
+) {
+    let event = Event::new(what)
+        .target("probe", &record.id)
         .company(&record.company_id)
         .details(json!({ "name": record.name }));
     audit::record(
-        store.as_ref(),
+        state.storage.get().as_ref(),
         &Actor::user(&me.user, info.client_ip),
         event,
-        now,
+        state.clock.now(),
     )
     .await;
-    Ok(Json(json!({ "success": true })))
 }
 
 // ---------------------------------------------------------------------------

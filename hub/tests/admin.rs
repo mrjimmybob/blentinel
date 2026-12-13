@@ -1,4 +1,5 @@
-//! Admin endpoints: listings, data deletion, probe removal, archives.
+//! Admin endpoints: listings, data deletion (Delete data, D-116), archives.
+//! Deleting and purging probes: `lifecycle.rs`.
 #![cfg(feature = "ssr")]
 
 mod support;
@@ -84,47 +85,6 @@ async fn deleting_probe_data_keeps_the_probe() {
 
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(reports_for(&hub, &hq).await, 0);
-    let probes: Vec<Value> = hub.get_json("/api/company/acme/probes").await;
-    assert_eq!(probes.len(), 1);
-}
-
-#[tokio::test]
-async fn removing_a_probe_deletes_it_and_its_now_empty_company() {
-    let (hub, hq, _) = hub_with_two_companies().await;
-    let cookie = hub.login().await;
-
-    let response = hub
-        .post_json(
-            "/api/admin/remove-probe",
-            Some(&cookie),
-            json!({ "probe_id": hq.id }),
-        )
-        .await;
-
-    assert_eq!(response.status, StatusCode::OK);
-    let companies: Vec<Value> = hub.get_json("/api/dashboard/companies").await;
-    let ids: Vec<&str> = companies
-        .iter()
-        .map(|c| c["company_id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["zeta"]);
-}
-
-#[tokio::test]
-async fn removed_probe_reappears_if_it_is_still_whitelisted_and_reports() {
-    // Removal deletes data, not trust: the TOML whitelist still accepts the probe.
-    let (hub, hq, _) = hub_with_two_companies().await;
-    let cookie = hub.login().await;
-    hub.post_json(
-        "/api/admin/remove-probe",
-        Some(&cookie),
-        json!({ "probe_id": hq.id }),
-    )
-    .await;
-
-    hub.report_now(&hq, "acme", vec![ping("a", "1", true)])
-        .await;
-
     let probes: Vec<Value> = hub.get_json("/api/company/acme/probes").await;
     assert_eq!(probes.len(), 1);
 }

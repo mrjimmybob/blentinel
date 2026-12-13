@@ -305,6 +305,7 @@ mod tests {
             reminders: 0,
             last_reminded_at: None,
             escalated_at: None,
+            recovered: true,
         }
     }
 

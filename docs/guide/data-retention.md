@@ -50,10 +50,16 @@ Deleting old data outright (purge) is planned (ROADMAP M1-10); archiving stays (
 
 ## Deleting data
 
-On the admin page, per company or per probe:
+Three actions, all for Owners and Admins (D-116), each confirmed first:
 
-- **Delete data** (data management): deletes the data collected so far (reports, results, incidents, summaries). The probes stay enrolled and keep reporting, so their history starts again. Archives and backups made earlier are not touched.
-- **Purge** (D-116; today's **Remove probe**): cancels the probe's key for good and deletes all the data collected from it: reports, results, incidents, summaries, its checks. Nothing of it is left in availability or monthly reports. The page warns that it can't be undone. Archives and backups made earlier are offline copies and are not touched.
-- To stop a probe and keep its data, **Delete** it on its company's page instead (today's **Revoke**). Its history stays its company's, under normal retention.
+| | Monitoring | Data |
+|---|---|---|
+| **Delete** a probe (its company's page) | stops, for good | kept |
+| **Purge** a probe (its company's page) | stops, for good | deleted |
+| **Delete data** (admin page, per company or probe) | goes on | deleted |
 
-**Not built yet (D-116):** the action is still **Remove probe** and its confirmation doesn't say it can't be undone; and the hub forgets the key, so it can enroll again.
+- **Delete data** (data management): deletes the data collected so far: reports, results, incidents, summaries, and what the alerts remember of them. The probes stay enrolled, keep their checks and silences, and keep reporting, so their history starts again from their next report.
+- **Purge** a probe: cancels its key for good and deletes everything collected from it: reports, results, incidents, summaries, its checks with their silences and maintenance windows, its commands, and what it said about its machine. Nothing of it is left in availability, history pages or monthly reports. Only its name stays, so the hub still knows the key and refuses it. The confirmation says it can't be undone. A deleted probe can be purged later.
+- To stop a probe and keep its data, **Delete** it instead. Its history stays its company's, under normal retention, listed under **Deleted probes**.
+
+None of them touches what is already outside the database: archives, backups and reports exported earlier. The audit log keeps its entries.

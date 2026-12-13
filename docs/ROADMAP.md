@@ -5,9 +5,9 @@
 >
 > Update the **Status** column in the same PR that changes it.
 
-_Last reviewed: 2026-11-15_
+_Last reviewed: 2026-12-13_
 
-## Where we are (2026-11-15)
+## Where we are (2026-12-13)
 
 **Release policy (owner, 2026-10-22, D-106):** Blentinel is meant to be released publicly, but **not yet**.
 - **Nothing public of any kind:** no alpha, beta or release candidate, no `v*` tag, no GitHub Release.
@@ -25,12 +25,12 @@ _Last reviewed: 2026-11-15_
 
 | | Items | Effort points (S=1, M=2, L=3, XL=5) |
 |---|---|---|
-| **Pre-RC blockers** (M0–M6, M10-01 to M10-07) | **88 of 101 done (87%)** | **156 of 183 done (85%)** |
-| Still open | 13 | 27 |
+| **Pre-RC blockers** (M0–M6, M10-01 to M10-07) | **89 of 101 done (88%)** | **159 of 183 done (87%)** |
+| Still open | 12 | 24 |
 
 The open blockers, by milestone (RC-critical path):
 - **M0** (5): M0-27 (the docs link check), M0-28 (zbus 6, once it has settled), M0-30 (macOS gaps, with a macOS port), M0-32 (admin pages that may lose typed input on reload), M0-33 (the sqlx upgrade, waiting for sqlx). All P2 or P3. M0-13 is done (phase 4 merged 2026-11-08; phase 6 is M10-08); M0-31 is closed (not reproduced).
-- **M2** (1): M2-16, probe lifecycle and tenant data ownership (D-116's implementation).
+- **M2:** all done (M2-16, the probe lifecycle, 2026-12-13).
 - **M6** (simplified): all done: M6-01 (rollups), M6-02 (check history), M6-03 (problems view + search), M6-05 (monthly reports, HTML v1).
 - **M10** (7): M10-01 to M10-07. The UI redesign scope will be defined by owner (M10-01); effort placeholder.
 
@@ -61,7 +61,7 @@ The open blockers, by milestone (RC-critical path):
 - **Deferred earlier, to revisit:** M3-10 and M3-11.
 - **Dropped items, and the split M5-16.**
 
-Counted from this file's rows on 2026-11-15: every row of M0 to M6 and M10-01 to M10-07, without the dropped, deferred, pending and split ones; effort S=1, M=2, L=3, XL=5. One row can hide much work: M10-02, the whole redesign, is a single XL.
+Counted from this file's rows on 2026-12-13: every row of M0 to M6 and M10-01 to M10-07, without the dropped, deferred, pending and split ones; effort S=1, M=2, L=3, XL=5. One row can hide much work: M10-02, the whole redesign, is a single XL.
 
 **Done:**
 - **M0 · Foundations:** everything except M0-27, M0-28, M0-30, M0-32 and M0-33 (above). M0-03, the CI gate, is done and required on `main` (D-103). M0-13, the release workflow, is done as far as it goes before a public release: phase 2 of proposal 0013, build once (D-104); phase 3, machines as code (M0-29, D-105: both machines rebuilt from fresh VMs with the playbooks); phase 4, internal development builds signed and deployed to staging, with staging probes and the weekly restore drill (D-107, D-109+, D-110; PRs #33 to #35, merged 2026-11-08). Phase 6, public releases, is M10-08. Phase 5, the lab in the loop (0013 §11: the Pis, Windows and FreeBSD probing staging), is M0-34: pending, not an RC blocker.
@@ -81,6 +81,7 @@ Counted from this file's rows on 2026-11-15: every row of M0 to M6 and M10-01 to
   - M2-12: daily backups set on the admin page; a backup before every database upgrade, put back if it fails (D-60).
   - M2-13: the hub rotates its certificate and key over the protocol; probes pin the certificate's public key (D-61).
   - M2-14: the certificate from Let's Encrypt (or another ACME authority), issued for the hub's own key so probes notice nothing, renewed by itself (D-62).
+  - M2-16: the probe lifecycle (D-116): a registration never changes company and a revoked one never comes back; **Delete** stops monitoring and keeps the data, ending open incidents; **Purge** deletes the data and keeps the key refused; **Delete data** keeps monitoring.
   - M2-02 was dropped.
 - **M3 · Trustworthy alerting:**
   - M3-02: flap suppression: alerts after 2 results in a row by default, set per check (D-63).
@@ -133,10 +134,9 @@ Counted from this file's rows on 2026-11-15: every row of M0 to M6 and M10-01 to
 
 **Next, in order:**
 1. **The open M0 rows** above, as their conditions allow: M0-28 and M0-33 wait for upstream releases, M0-30 for a macOS port.
-2. **M2-16, D-116's implementation:** enrollment is done (refused in another company or after a revocation, codes left unused, the probe making a new identity; this fixed the audit's suspected S2 and made S1 and S3 impossible). Delete and Purge as specified remain; D-116 lists what the code still does differently.
-3. **From the pre-RC audit (2026-11-14), not rows:**
-   - F1 to F7 are fixed (D-116's F1 note, D-117, D-118; F4, this summary, in PR #45; F5 to F7, D-119).
-4. **M10 · Road to the first public release,** in its order: M10-01, the UI redesign's proposal, waits for the owner to set its scope; M10-02 to M10-07 follow one after the other.
+2. **From the pre-RC audit (2026-11-14), not rows:**
+   - F1 to F7 and S1 to S3 are fixed (D-116's F1 note, D-117, D-118; F4, this summary, in PR #45; F5 to F7, D-119; S1 to S3 with M2-16).
+3. **M10 · Road to the first public release,** in its order: M10-01, the UI redesign's proposal, waits for the owner to set its scope; M10-02 to M10-07 follow one after the other.
 
 M8 (several hubs on one machine) and M7 are deferred until after the first RC; M9 (the demo) waits for M10-07. Earlier steps, CI/CD's phases 1 to 4 and M5, are done (see **Done**).
 
@@ -278,7 +278,7 @@ Items marked ⚡ are **quick wins** that may be pulled forward into an earlier m
 | M2-13 | TLS cert / hub key rotation over the protocol | P2 | 3 | M | 3 | **done** (2026-10-06): protocol v7; the TLS pin is the certificate's public key; Hub keys on the admin page starts a rotation of the certificate, the key or both; the next pins ride in signed answers, the hub switches when every probe holds them or on Switch now, flags (doesn't force) an overdue one, keeps the previous key for buffered reports, revokes older codes (D-61) | 0002 §4.5, D-61 |
 | M2-14 | ACME / Let's Encrypt | P2 | 3 | M | 3 | done (2026-10-06): set on the admin page, issued for the hub's own key (the pin holds), TLS-ALPN-01 or HTTP-01, renewed with a third of its life left; no DNS-01 | 0004 §4.4, D-62 |
 | M2-15 | **Probe self-update from the hub, phase 1 (important):** `blentinelmake release keygen/sign` (private key never on the hub), signed releases uploaded to the hub, hub serves the approved version (none by default), probe download + SHA-256 + `--self-test` + switch (systemd / Windows service / by hand) + watchdog and rollback, local emergency brake, `probe_version` in reports (next protocol version), version view on the admin page | P0 | 5 | L | 6.7 | done (2026-10-04): the offer rides in the signed answer to a report; brake `probe updates off`; no update window yet (M4-01) | [0012](proposals/0012-probe-self-update.md), D-40, D-41, D-55 |
-| M2-16 | **Probe lifecycle and tenant data ownership (D-116's implementation),** one workstream; the requirements are D-116's and stay there. In short: enrollment refused for a probe active in another company (`409 probe_in_another_company`) and for a revoked one (`409 probe_revoked`, the probe then makes a new identity and retries once with the same code), a refused enrollment leaves the code unused, a registration never changes company and Revoked is permanent; **Delete** keeps the data (listed apart, out of the dashboard, Problems and alerts, open incidents closed); **Purge** deletes the collected data but keeps the revoked identity so the key stays refused, with an irreversible-action warning; **Delete data** stays as data management. **Done when** every discrepancy D-116 lists is resolved and its tests (the two `enroll.rs` tests of the old model turned into refusal tests, and those D-116 names) pass | P1 | 5 | L | 5 | in progress: enrollment done (refusals, codes left unused, the probe's new identity; the audit's S1 to S3); Delete and Purge open | D-116, D-47, D-115 |
+| M2-16 | **Probe lifecycle and tenant data ownership (D-116's implementation),** one workstream; the requirements are D-116's and stay there. In short: enrollment refused for a probe active in another company (`409 probe_in_another_company`) and for a revoked one (`409 probe_revoked`, the probe then makes a new identity and retries once with the same code), a refused enrollment leaves the code unused, a registration never changes company and Revoked is permanent; **Delete** keeps the data (listed apart, out of the dashboard, Problems and alerts, open incidents closed); **Purge** deletes the collected data but keeps the revoked identity so the key stays refused, with an irreversible-action warning; **Delete data** stays as data management. **Done when** every discrepancy D-116 lists is resolved and its tests (the two `enroll.rs` tests of the old model turned into refusal tests, and those D-116 names) pass | P1 | 5 | L | 5 | done (2026-12-13): enrollment (refusals, codes left unused, the probe's new identity; the audit's S1 to S3), Delete, Purge and Delete data; D-116's implementation notes | D-116, D-47, D-115 |
 
 **Milestone demo:** fresh VPS → `curl … | sh` → setup wizard → create company/site → Add probe → paste one command on a Windows PC → probe reports → add an HTTP check in the UI → it appears on the probe with **no file edited anywhere**.
 

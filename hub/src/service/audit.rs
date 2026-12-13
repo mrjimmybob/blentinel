@@ -48,10 +48,10 @@ pub mod action {
     pub const DIGEST_SETTINGS: &str = "alerts.digest";
     pub const DATA_DELETE_COMPANY: &str = "data.delete_company";
     pub const DATA_DELETE_PROBE: &str = "data.delete_probe";
-    pub const PROBE_REMOVE: &str = "probe.remove";
     pub const PROBE_ENROLL: &str = "probe.enroll";
     pub const PROBE_UPDATE: &str = "probe.update";
-    pub const PROBE_REVOKE: &str = "probe.revoke";
+    pub const PROBE_DELETE: &str = "probe.delete";
+    pub const PROBE_PURGE: &str = "probe.purge";
     pub const CODE_CREATE: &str = "code.create";
     pub const CODE_REVOKE: &str = "code.revoke";
     pub const CHECK_CREATE: &str = "check.create";

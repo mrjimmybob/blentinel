@@ -9,8 +9,8 @@ use axum::http::StatusCode;
 use chrono::Duration;
 use common::enrollment::{EnrollRequest, EnrollResponse, EnrollmentCode, SignedEnrollRequest};
 use hub_lib::model::{
-    CheckHistory, CompanyProbe, CreatedCode, DashboardCompany, EnrollmentCodeInfo, ProbeInfo,
-    ProblemsView, Role, Status,
+    CheckHistory, CompanyProbe, CreatedCode, DashboardCompany, EnrollmentCodeInfo, MonthlyReport,
+    ProbeInfo, ProblemsView, Role, Status,
 };
 use serde_json::{Value, json};
 use support::*;
@@ -289,9 +289,9 @@ async fn a_revoked_probe_is_refused_and_comes_back_as_a_new_identity() {
     let first = new_code(&hub, &owner, Some(1)).await;
     enroll(&hub, &probe, &first.code).await;
 
-    let revoke = format!("/api/probes/{}/revoke", probe.id);
+    let delete = format!("/api/probes/{}/delete", probe.id);
     assert_eq!(
-        hub.post_json(&revoke, Some(&owner), json!({})).await.status,
+        hub.post_json(&delete, Some(&owner), json!({})).await.status,
         StatusCode::OK
     );
     // The probe is told so in a signed answer, so it can stop reporting
@@ -413,9 +413,9 @@ async fn enrolling_in_another_company_is_refused_until_deleted_there() {
     assert_eq!(sees(zeta.clone(), "zeta").await, nothing);
 
     // The move D-116 describes: delete it in Acme, enroll a new identity.
-    let revoke = format!("/api/probes/{}/revoke", probe.id);
+    let delete = format!("/api/probes/{}/delete", probe.id);
     assert_eq!(
-        hub.post_json(&revoke, Some(&owner), json!({})).await.status,
+        hub.post_json(&delete, Some(&owner), json!({})).await.status,
         StatusCode::OK
     );
     let renewed = TestProbe::new("pc1");
@@ -670,4 +670,166 @@ async fn enrollment_and_codes_are_audited() {
             .contains(&code.code),
         "the code itself is never logged"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Delete and Purge (M2-16, D-116)
+// ---------------------------------------------------------------------------
+
+/// An Acme probe, enrolled with a code, whose check `NAS` went down three
+/// times (an incident, fail_after 2); the check's ID and history page.
+async fn acme_probe_with_an_outage(hub: &TestHub, owner: &str) -> (TestProbe, String, String) {
+    let probe = TestProbe::new("pc1");
+    let code = new_code(hub, owner, Some(1)).await;
+    assert_eq!(enroll(hub, &probe, &code.code).await.status, StatusCode::OK);
+    for _ in 0..3 {
+        hub.report_now(&probe, "acme", vec![ping("NAS", "10.0.0.20", false)])
+            .await;
+        hub.clock.advance(Duration::minutes(1));
+    }
+    let checks: Value = hub
+        .get(&format!("/api/probes/{}/checks", probe.id), Some(owner))
+        .await
+        .json();
+    let check_id = checks["checks"][0]["id"].as_str().unwrap().to_string();
+    let page = format!("/api/checks/{check_id}/history?range=24h");
+    for _ in 0..100 {
+        let history: CheckHistory = hub.get(&page, Some(owner)).await.json();
+        if !history.incidents.is_empty() {
+            return (probe, check_id, page);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the outage opened no incident");
+}
+
+/// Deleting a probe keeps its history, which its own company still reads
+/// and nobody else does, and takes it out of active monitoring.
+#[tokio::test]
+async fn a_deleted_probes_history_stays_its_companys_only() {
+    let (hub, owner) = hub_with_acme().await;
+    zeta_and_its_code(&hub, &owner).await;
+    let acme = hub
+        .login_scoped("acme-client", Role::Client, &["acme"])
+        .await;
+    let zeta = hub
+        .login_scoped("zeta-client", Role::Client, &["zeta"])
+        .await;
+    let (probe, check_id, page) = acme_probe_with_an_outage(&hub, &owner).await;
+
+    let delete = format!("/api/probes/{}/delete", probe.id);
+    let deleted = hub.post_json(&delete, Some(&owner), json!({})).await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.text());
+    let again = hub.post_json(&delete, Some(&owner), json!({})).await;
+    assert_eq!(again.status, StatusCode::BAD_REQUEST, "deleted already");
+
+    // Its settings and checks stay as they were, with its history.
+    for (path, body) in [
+        (
+            format!("/api/probes/{}", probe.id),
+            json!({ "name": "x", "site_id": "hq", "interval_secs": 60 }),
+        ),
+        (format!("/api/checks/{check_id}/delete"), json!({})),
+    ] {
+        let refused = hub.post_json(&path, Some(&owner), body).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{path}");
+    }
+
+    let history: CheckHistory = hub.get(&page, Some(&acme)).await.json();
+    assert_eq!(history.recent.len(), 3, "Acme keeps its results");
+    assert_eq!(history.incidents.len(), 1, "and its incident, ended");
+    assert_eq!(
+        hub.get(&page, Some(&zeta)).await.status,
+        StatusCode::NOT_FOUND,
+        "nobody else sees it"
+    );
+
+    // Out of the dashboard, Problems and the company's probes; listed as
+    // deleted among the company's registrations.
+    let dashboard: Vec<DashboardCompany> = hub
+        .get("/api/dashboard/companies", Some(&acme))
+        .await
+        .json();
+    assert!(
+        dashboard.iter().all(|c| c.total_probes == 0),
+        "{dashboard:?}"
+    );
+    let problems: ProblemsView = hub.get("/api/problems", Some(&acme)).await.json();
+    assert!(problems.companies.is_empty(), "{problems:?}");
+    let page: Vec<CompanyProbe> = hub
+        .get("/api/company/acme/probes", Some(&acme))
+        .await
+        .json();
+    assert!(page.is_empty());
+    let records: Vec<ProbeInfo> = hub.get_json("/api/probes").await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].state, "revoked");
+
+    let audit: Vec<Value> = hub.get_json("/api/audit?action=probe").await;
+    assert_eq!(audit[0]["action"], "probe.delete");
+}
+
+/// Purging a probe leaves only its revoked registration: nothing in its
+/// company's reports or history, and its key stays refused.
+#[tokio::test]
+async fn a_purged_probe_leaves_nothing_and_its_key_stays_refused() {
+    let (hub, owner) = hub_with_acme().await;
+    let (probe, _, page) = acme_probe_with_an_outage(&hub, &owner).await;
+
+    let purge = format!("/api/probes/{}/purge", probe.id);
+    let purged = hub.post_json(&purge, Some(&owner), json!({})).await;
+    assert_eq!(purged.status, StatusCode::OK, "{}", purged.text());
+
+    assert_eq!(
+        hub.get(&page, Some(&owner)).await.status,
+        StatusCode::NOT_FOUND,
+        "its checks are gone"
+    );
+    let report: MonthlyReport = hub
+        .get_json("/api/companies/acme/report?month=2026-03")
+        .await;
+    assert!(
+        report.sites.iter().all(|s| s.checks.is_empty()),
+        "{report:?}"
+    );
+    for table in ["reports", "check_results", "incidents"] {
+        let rows: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(hub.pool())
+            .await
+            .unwrap();
+        assert_eq!(rows, 0, "{table}");
+    }
+
+    let records: Vec<ProbeInfo> = hub.get_json("/api/probes").await;
+    assert_eq!(records.len(), 1, "the registration stays");
+    assert_eq!(records[0].state, "revoked");
+    let code = new_code(&hub, &owner, Some(1)).await;
+    let refused = enroll(&hub, &probe, &code.code).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text());
+    assert_eq!(refused.error_code(), "probe_revoked");
+
+    let audit: Vec<Value> = hub.get_json("/api/audit?action=probe").await;
+    assert_eq!(audit[0]["action"], "probe.purge");
+}
+
+/// Delete and Purge are data management: Owner and Admin only.
+#[tokio::test]
+async fn only_owners_and_admins_delete_or_purge_probes() {
+    let (hub, owner) = hub_with_acme().await;
+    let probe = TestProbe::new("pc1");
+    let code = new_code(&hub, &owner, Some(1)).await;
+    enroll(&hub, &probe, &code.code).await;
+
+    for role in [Role::Technician, Role::Viewer] {
+        let cookie = hub.login_as(role).await;
+        for action in ["delete", "purge"] {
+            let path = format!("/api/probes/{}/{action}", probe.id);
+            let refused = hub.post_json(&path, Some(&cookie), json!({})).await;
+            assert_eq!(refused.status, StatusCode::FORBIDDEN, "{role:?} {action}");
+        }
+    }
+    let admin = hub.login_as(Role::Admin).await;
+    let path = format!("/api/probes/{}/delete", probe.id);
+    let deleted = hub.post_json(&path, Some(&admin), json!({})).await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.text());
 }

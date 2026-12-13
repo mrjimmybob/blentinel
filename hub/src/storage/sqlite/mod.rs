@@ -13,6 +13,7 @@ mod commands;
 mod companies;
 mod history;
 mod incidents;
+mod lifecycle;
 mod maintenance;
 mod probes;
 mod problems;
@@ -163,12 +164,12 @@ impl ReportStore for SqliteStorage {
         queries::latest_report_at(&self.pool).await
     }
 
-    async fn delete_company_reports(&self, company_id: &str) -> StorageResult<()> {
-        queries::delete_company_data(&self.pool, company_id).await
+    async fn delete_company_data(&self, company_id: &str) -> StorageResult<()> {
+        lifecycle::delete_company_data(&self.pool, company_id).await
     }
 
-    async fn delete_probe_reports(&self, probe_id: &str) -> StorageResult<()> {
-        queries::delete_probe_data(&self.pool, probe_id).await
+    async fn delete_probe_data(&self, probe_id: &str) -> StorageResult<()> {
+        lifecycle::delete_probe_data(&self.pool, probe_id).await
     }
 
     async fn current_problems(
@@ -219,10 +220,6 @@ impl ProbeStore for SqliteStorage {
 
     async fn all_probes(&self) -> StorageResult<Vec<AdminProbe>> {
         queries::get_all_probes(&self.pool).await
-    }
-
-    async fn remove_probe(&self, probe_id: &str) -> StorageResult<()> {
-        queries::remove_probe(&self.pool, probe_id).await
     }
 }
 
@@ -491,12 +488,12 @@ impl ProbeRecordStore for SqliteStorage {
         probes::discovery(&self.pool, id).await
     }
 
-    async fn revoke_probe_record(&self, id: &str, now: DateTime<Utc>) -> StorageResult<bool> {
-        probes::revoke(&self.pool, id, now).await
+    async fn delete_probe(&self, id: &str, ended: &StoredIncidentEvent) -> StorageResult<bool> {
+        lifecycle::delete_probe(&self.pool, id, ended).await
     }
 
-    async fn delete_probe_record(&self, id: &str) -> StorageResult<()> {
-        probes::delete(&self.pool, id).await
+    async fn purge_probe(&self, id: &str, now: DateTime<Utc>) -> StorageResult<bool> {
+        lifecycle::purge_probe(&self.pool, id, now).await
     }
 
     async fn create_enrollment_token(
@@ -978,8 +975,13 @@ impl IncidentStore for SqliteStorage {
         incidents::change(&self.pool, id, status, event).await
     }
 
-    async fn close_incident(&self, id: i64, event: &StoredIncidentEvent) -> StorageResult<bool> {
-        incidents::close(&self.pool, id, event).await
+    async fn close_incident(
+        &self,
+        id: i64,
+        event: &StoredIncidentEvent,
+        recovered: bool,
+    ) -> StorageResult<bool> {
+        incidents::close(&self.pool, id, event, recovered).await
     }
 
     async fn acknowledge_incident(

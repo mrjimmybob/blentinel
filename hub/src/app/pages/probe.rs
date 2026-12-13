@@ -260,7 +260,7 @@ fn ProbeHeader(probe: ProbeInfo) -> impl IntoView {
             {(!host.is_empty()).then(|| view! { " · " {host.clone()} })}
             " · last report: "
             {probe.last_seen_at.as_deref().map(fmt_ts).unwrap_or_else(|| "never".into())}
-            {(probe.state != "active").then(|| view! { " · " <strong>"Revoked"</strong> })}
+            {(probe.state != "active").then(|| view! { " · " <strong>"Deleted"</strong> })}
         </p>
     }
 }

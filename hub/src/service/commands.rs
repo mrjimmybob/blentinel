@@ -106,7 +106,7 @@ pub async fn queue(
     }
     if !record.is_active() {
         return Err(ProbeError::Invalid(
-            "the probe is revoked: it takes no commands".into(),
+            "the probe is deleted: it takes no commands".into(),
         ));
     }
     // A look at the network, only where the company allows it (D-101).
