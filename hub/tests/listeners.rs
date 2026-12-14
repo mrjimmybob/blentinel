@@ -294,7 +294,9 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAny {
 async fn handshake(port: u16, name: &str, alpn: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     hub_lib::tls::install_crypto_provider();
     let provider = rustls::crypto::CryptoProvider::get_default()?.clone();
-    let mut config = rustls::ClientConfig::builder()
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .ok()?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAny(provider)))
         .with_no_client_auth();
