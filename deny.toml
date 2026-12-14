@@ -52,8 +52,8 @@ ignore = [
     # "Unmaintained" notices, not vulnerabilities, with no release to move to:
     # chrono is in common, the hub, the probe, blentinelmake and sqlx itself;
     # chrono-tz gives the hub its time zones (sites, maintenance windows, the
-    # digest). Leaving them is a migration of its own (sqlx has a `time`
-    # feature), not a lockfile change. A vulnerability in either still fails
+    # digest). Leaving them for `time` is M0-35 (sqlx has a `time` feature),
+    # not a lockfile change: drop both ignores with it. A vulnerability in either still fails
     # the check. (2026-12-14)
     { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, no safe upgrade; used throughout and by sqlx" },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz: unmaintained, no safe upgrade; the hub's time zones" },
