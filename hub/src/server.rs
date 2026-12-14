@@ -208,7 +208,7 @@ async fn start(app: &Router, listen: &Listen, tls_handle: &tls::TlsHandle) -> Re
                 tls::load_or_create_tls_cert(&tls.cert_path, &tls.key_path, &listen.host)?;
             // A rotation (D-61) or ACME (D-62) replaces it in place.
             tls_handle.set(&cert, &key)?;
-            let rustls = tls_handle.rustls_config();
+            let rustls = tls_handle.rustls_config()?;
             let socket = std::net::TcpListener::bind(&addr)
                 .with_context(|| format!("can't listen on {addr}"))?;
             socket.set_nonblocking(true)?;
