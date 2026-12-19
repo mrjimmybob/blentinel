@@ -166,6 +166,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `deny.toml`: only permissive licences, crates from crates.io only, no wildcard versions. The crates are marked `publish = false` (applications, never published).
 - The design of the whole pipeline, to staging and production: [proposal 0013](docs/proposals/0013-ci-cd.md) (D-102, which lifts D-24).
 
+### Security (dependencies, 2026-12-14)
+- **lettre 0.11.26** fixes eleven advisories in e-mail alerts and the digest: STARTTLS reply injection (RUSTSEC-2026-0560), SMTP command and header injection (-0561, -0668, -0669), denial of service from a crafted reply, address or line endings (-0562, -0564, -0565, -0666), mail for a quoted local part sent elsewhere (-0563), `FileTransport` path traversal (-0665) and predictable MIME boundaries on wasm (-0667).
+- **serde_json 1.0.157** (RUSTSEC-2026-0649, -0650, -0659: unvalidated `RawValue`, a stack overflow on deeply nested input, a non-UTF-8 error) and **url 2.5.9** (RUSTSEC-2026-0592, a stack overflow on nested `blob:` URLs). The yanked serde 1.0.229 and pin-project-lite 0.2.17 are replaced.
+- `deny.toml` ignores, with their reasons: curve25519-dalek's AVX-512 backend bug (RUSTSEC-2026-0620), as that backend is built only by a nightly compiler and a stable one is pinned; and the "unmaintained" notices of chrono and chrono-tz (-0543, -0555), which have no release to move to.
+
 ### Security (M0-03)
 - **rustls 0.23.46** fixes four advisories the new `deny` check found: TLS secrets in `Debug` output (RUSTSEC-2026-0346), data sent after an ECH rejection (-0347), up to 1 GiB allocated by Brotli certificate decompression before authentication (-0348), and an unauthenticated downgrade to classical key exchange (-0349).
 - The hub no longer uses the unmaintained `rustls-pemfile` (RUSTSEC-2025-0134): certificates and keys are read with `rustls-pki-types`, and `axum-server` is 0.8.

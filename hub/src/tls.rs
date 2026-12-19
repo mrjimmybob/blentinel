@@ -438,13 +438,17 @@ impl TlsHandle {
     }
 
     /// The listener's TLS configuration: this handle chooses the certificate.
-    pub fn rustls_config(&self) -> RustlsConfig {
+    pub fn rustls_config(&self) -> Result<RustlsConfig> {
         install_crypto_provider();
-        let mut config = rustls::ServerConfig::builder()
+        let provider =
+            rustls::crypto::CryptoProvider::get_default().context("no TLS crypto provider")?;
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::clone(provider))
+            .with_safe_default_protocol_versions()
+            .context("TLS protocol versions")?
             .with_no_client_auth()
             .with_cert_resolver(self.0.clone());
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec(), ACME_TLS_ALPN.to_vec()];
-        RustlsConfig::from_config(Arc::new(config))
+        Ok(RustlsConfig::from_config(Arc::new(config)))
     }
 }
 
@@ -467,7 +471,7 @@ mod tests {
     async fn a_generated_certificate_is_served() {
         let (_dir, cert_pem, key_pem) = generated("hub.example.com");
         let handle = TlsHandle::default();
-        let _config = handle.rustls_config();
+        let _config = handle.rustls_config().unwrap();
         assert_eq!(handle.served(), None);
         handle.set(&cert_pem, &key_pem).unwrap();
         assert_eq!(
