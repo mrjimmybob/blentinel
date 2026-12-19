@@ -33,10 +33,10 @@ pub(crate) fn clock_text(offset: Option<i64>) -> String {
     }
 }
 
-/// The badge of a probe: revoked, needs attention, or fine.
+/// The badge of a probe: deleted (D-116), needs attention, or fine.
 fn badge(probe: &ProbeInfo, concerns: &[String]) -> (&'static str, &'static str) {
     if probe.state != "active" {
-        ("fleet-badge revoked", "REVOKED")
+        ("fleet-badge revoked", "DELETED")
     } else if concerns.is_empty() {
         ("fleet-badge ok", "OK")
     } else {
@@ -234,7 +234,7 @@ mod tests {
         let mut p = probe();
         p.state = "revoked".into();
         p.silent = true;
-        assert_eq!(badge(&p, &p.concerns()).1, "REVOKED");
+        assert_eq!(badge(&p, &p.concerns()).1, "DELETED");
         let p = probe();
         assert_eq!(badge(&p, &p.concerns()).1, "OK");
     }

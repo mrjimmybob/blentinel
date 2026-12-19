@@ -234,11 +234,18 @@ fn routes() -> Vec<(RouteAccess, MethodRouter<AppState>)> {
             Perm(ManageCompanies),
             post(probes::update),
         ),
+        // Probe lifecycle (D-116): Delete keeps the data, Purge erases it.
         route(
             POST,
-            "/api/probes/{id}/revoke",
+            "/api/probes/{id}/delete",
             Perm(ManageData),
-            post(probes::revoke),
+            post(probes::delete),
+        ),
+        route(
+            POST,
+            "/api/probes/{id}/purge",
+            Perm(ManageData),
+            post(probes::purge),
         ),
         // Checks (D-49)
         route(
@@ -431,12 +438,6 @@ fn routes() -> Vec<(RouteAccess, MethodRouter<AppState>)> {
             "/api/admin/delete-probe-data",
             Perm(ManageData),
             post(api::admin_delete_probe_data),
-        ),
-        route(
-            POST,
-            "/api/admin/remove-probe",
-            Perm(ManageData),
-            post(api::admin_remove_probe),
         ),
         route(
             GET,

@@ -67,6 +67,7 @@ impl Subject {
             reminders: 0,
             last_reminded_at: None,
             escalated_at: None,
+            recovered: true,
         }
     }
 
@@ -131,7 +132,7 @@ pub async fn on_check_news(
                 why => format!("Recovered: {why}"),
             };
             store
-                .close_incident(open.id, &by_hub(IncidentEventKind::Closed, text, now))
+                .close_incident(open.id, &by_hub(IncidentEventKind::Closed, text, now), true)
                 .await?;
             Ok(Some(reference(&open)))
         }
@@ -200,12 +201,24 @@ pub async fn on_probe_reporting(
             "The probe reports again".into(),
             now,
         );
-        store.close_incident(open.id, &event).await?;
+        store.close_incident(open.id, &event, true).await?;
     }
     Ok(())
 }
 
-/// A check was deleted: its open incident closes (its history stays).
+/// The event that ends an incident because what it was about was deleted
+/// (D-116): by `by`, at `now`; not a recovery.
+pub fn ended_by_deletion(what: &str, by: &str, now: DateTime<Utc>) -> StoredIncidentEvent {
+    StoredIncidentEvent {
+        at: now,
+        kind: IncidentEventKind::Closed,
+        username: Some(by.to_string()),
+        text: format!("The {what} was deleted"),
+    }
+}
+
+/// A check was deleted: its open incident ends, not as a recovery (its
+/// history stays).
 pub async fn on_check_deleted(
     store: &dyn IncidentStore,
     probe_id: &str,
@@ -214,13 +227,8 @@ pub async fn on_check_deleted(
     now: DateTime<Utc>,
 ) -> anyhow::Result<()> {
     if let Some(open) = store.open_incident_of(probe_id, Some(check_id)).await? {
-        let event = StoredIncidentEvent {
-            at: now,
-            kind: IncidentEventKind::Closed,
-            username: Some(by.to_string()),
-            text: "The check was deleted".into(),
-        };
-        store.close_incident(open.id, &event).await?;
+        let event = ended_by_deletion("check", by, now);
+        store.close_incident(open.id, &event, false).await?;
     }
     Ok(())
 }

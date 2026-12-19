@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Breaking (pre-alpha, D-30)
+- **Delete, Purge and Delete data** (M2-16, D-116). `POST /api/probes/{id}/revoke` is now `POST /api/probes/{id}/delete`, and `POST /api/admin/remove-probe` is gone: purging is `POST /api/probes/{id}/purge`. Audit actions `probe.revoke` and `probe.remove` are now `probe.delete` and `probe.purge`. A purged probe's key stays refused (it used to be forgotten, so the probe could enroll again). Migration `0031` adds `incidents.recovered`.
 - **Enrolling never moves or revives a probe** (D-116; M2-16's enrollment part). A probe active in one company can't be enrolled with another company's code (`409 probe_in_another_company`): delete it there first, then enroll the machine, which becomes a new probe. A deleted (revoked) probe is never active again (`409 probe_revoked`): `probe install --code` / `probe enroll` set its identity aside and enroll it as a new probe with the same code. After the hub revokes a running probe, it sets its identity aside too (`identity.revoked.key`) and starts over once enrolled again. A refused enrollment, or one that fails on the hub, no longer uses up the code (the pre-RC audit's S2); S1 and S3 needed a moved probe and can't happen now. Data from probes moved before this stays as it is (D-30).
 - **Protocol v10** (M5-18, D-101): the `discover` command, and a report may carry what the probe found on its network. The hub accepts v9 and v10, so probes from M5-12 on keep reporting and update themselves once you approve the new release. **v8 probes are refused** (`unsupported_protocol_version`): install the new probe on them once with Add probe's command.
 - **Protocol v9** (M5-12, D-85): a report may carry the inventory of the probe's machine. The hub accepts v8 and v9, so probes from M4-02 on keep reporting and update themselves once you approve the new release. **v7 probes are refused** (`unsupported_protocol_version`): install the new probe on them once with Add probe's command.
@@ -26,6 +27,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Delete the hub database before upgrading.** The schema is now managed by versioned migrations (`hub/migrations/sqlite/`). A database created by an earlier hub is refused at startup with instructions. Stop the hub, delete `blentinel.db` (and `-wal`/`-shm`), and start it again. Probe identities and the `[[probes]]` whitelist are unaffected.
 - Upgrade the hub before the probes (protocol v2, see below).
 - **New hub install layout** from `install_hub_service.sh`: program in `/opt/blentinel/hub`, config in `/etc/blentinel/blentinel_hub.toml`, data in `/var/lib/blentinel`. On Windows: a scheduled task, with the program in `C:\Program Files\Blentinel\Hub` and data in `C:\ProgramData\Blentinel\Hub`. Existing installs from the old scripts didn't work anyway (D-34); reinstall with the new script.
+
+### Added (M2-16, D-116)
+- **Delete** a probe on its company's page (was Revoke): it stops being monitored, for good, and keeps everything it sent. Its open incidents end at the deletion, with an event naming who deleted it; they count as downtime but not in MTTR (a deletion isn't a recovery, and the same now holds for a deleted check). It leaves the dashboard, Problems, the company's probe count and alerts, "stopped reporting" and the digest included. Its settings and checks can't be changed any more.
+- **Deleted probes** are listed apart on the company page, with links to their history.
+- **Purge** a probe on its company's page, active or deleted, after a warning that it can't be undone: everything collected from it is deleted, its checks with their silences and maintenance windows included, and only its revoked record stays, so its key is still refused. Archives, backups and the audit log are untouched.
+
+### Fixed (M2-16, D-116)
+- **Delete data** also forgets what the alerts remembered of the deleted results, so a check that was down opens an incident again at its next Down result. Its confirmation now says what it deletes and that the probes keep reporting.
 
 ### Added (M6-01, D-111)
 - **History summaries.** Every stored report also updates per-check summaries for each 5 minutes, hour and day: status counts (maintenance kept apart), latency, and each metric's lowest, highest and average. **The uptime chart reads them**, so 30 days and "all" show the whole history even after raw results are pruned.

@@ -94,7 +94,7 @@ async fn polls_that_cant_be_trusted_are_refused() {
     let owner = hub.login().await;
     let revoked = hub
         .post_json(
-            &format!("/api/probes/{}/revoke", probe.id),
+            &format!("/api/probes/{}/delete", probe.id),
             Some(&owner),
             json!({}),
         )

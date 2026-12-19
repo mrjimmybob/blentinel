@@ -144,7 +144,7 @@ Each row shows the probe, the check (click it for its history), its target, why 
 - **Status**: tick Down, Warning or Unknown to show only those; the numbers next to them count what the search and kind leave. A stopped probe counts as Unknown.
 - **Kind**: only checks of one kind (ping, web page, disk…). Stopped probes have no kind, so a kind leaves them out.
 
-Archived companies, revoked probes and disabled checks aren't listed. A Client sees only their own companies' problems. Scripts can use `GET /api/problems` ([reference/api.md](../reference/api.md#problems)).
+Archived companies, deleted or purged probes (D-116) and disabled checks aren't listed. A Client sees only their own companies' problems. Scripts can use `GET /api/problems` ([reference/api.md](../reference/api.md#problems)).
 
 ## Incidents
 

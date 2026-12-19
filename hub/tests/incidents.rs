@@ -401,12 +401,50 @@ async fn an_unknown_list_state_is_refused() {
 }
 
 #[tokio::test]
-async fn removing_a_probe_forgets_its_incidents() {
+async fn purging_a_probe_forgets_its_incidents() {
     let probe = TestProbe::new("hq");
     let hub = TestHub::new(&[&probe]).await;
     outage(&hub, &probe).await;
 
-    hub.store().remove_probe(&probe.id).await.unwrap();
+    let purge = format!("/api/probes/{}/purge", probe.id);
+    let response = hub
+        .post_json(&purge, Some(&hub.login().await), json!({}))
+        .await;
 
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     assert!(list(&hub, "all").await.is_empty());
+}
+
+/// D-116: deleting a probe ends its open incident there, by whoever deleted
+/// it, without a recovery: it keeps counting as downtime until then, but its
+/// alert never says "recovered".
+#[tokio::test]
+async fn deleting_a_probe_ends_its_incidents_without_a_recovery() {
+    let probe = TestProbe::new("hq");
+    let hub = TestHub::new(&[&probe]).await;
+    let incident = outage(&hub, &probe).await;
+    let alerts = hub.notifier.sent().len();
+
+    let delete = format!("/api/probes/{}/delete", probe.id);
+    let response = hub
+        .post_json(&delete, Some(&hub.login().await), json!({}))
+        .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+
+    assert!(list(&hub, "open").await.is_empty());
+    let timeline = detail(&hub, incident.id).await;
+    let last = timeline.events.last().unwrap();
+    assert_eq!(
+        (last.kind, last.username.as_deref(), last.text.as_str()),
+        (
+            IncidentEventKind::Closed,
+            Some(OWNER),
+            "The probe was deleted"
+        )
+    );
+    assert_eq!(
+        hub.notifier.sent().len(),
+        alerts,
+        "nobody is told it recovered"
+    );
 }

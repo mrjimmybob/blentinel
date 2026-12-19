@@ -56,7 +56,10 @@ macro_rules! conformance_suite {
                 a_checks_newest_raw_results_come_with_their_metrics,
                 a_checks_incidents_are_those_open_during_the_period,
                 current_problems_are_checks_not_up_and_probes_that_stopped,
-                deleting_reports_keeps_probes_and_removing_a_probe_forgets_it,
+                deleting_data_keeps_probes_and_purging_a_probe_forgets_its_heartbeat,
+                deleting_a_probe_keeps_its_data_and_ends_its_incidents,
+                purging_a_probe_keeps_only_its_revoked_record,
+                deleting_data_forgets_alert_state_and_keeps_checks_and_silences,
                 alert_state_round_trip_and_conditional_update,
                 silences_upsert_expire_and_delete,
                 archives_move_old_reports_into_a_readable_archive,
@@ -809,15 +812,16 @@ async fn pruning_keeps_daily_rollups_and_each_probes_newest_report(s: &dyn Stora
 }
 
 async fn deleting_a_companys_or_probes_data_deletes_its_rollups(s: &dyn Storage) {
+    give_checks(s, "p4", "zeta", &[]).await;
     ingest(s, "p1", "acme", now(), vec![device("a", true)]).await;
     ingest(s, "p2", "acme", now(), vec![device("b", true)]).await;
     ingest(s, "p3", "zeta", now(), vec![device("c", true)]).await;
     ingest(s, "p4", "zeta", now(), vec![device("d", true)]).await;
     ingest(s, "p5", "zeta", now(), vec![device("e", true)]).await;
 
-    s.delete_company_reports("acme").await.unwrap();
-    s.delete_probe_reports("p3").await.unwrap();
-    s.remove_probe("p4").await.unwrap();
+    s.delete_company_data("acme").await.unwrap();
+    s.delete_probe_data("p3").await.unwrap();
+    assert!(s.purge_probe("p4", now()).await.unwrap());
 
     assert_eq!(results_in_history(s, "acme", "a").await, 0);
     assert_eq!(results_in_history(s, "acme", "b").await, 0);
@@ -1037,6 +1041,7 @@ async fn a_checks_incidents_are_those_open_during_the_period(s: &dyn Storage) {
         reminders: 0,
         last_reminded_at: None,
         escalated_at: None,
+        recovered: true,
     };
     let event = |kind, at| StoredIncidentEvent {
         at,
@@ -1056,7 +1061,9 @@ async fn a_checks_incidents_are_those_open_during_the_period(s: &dyn Storage) {
             .unwrap();
         if let Some(close) = close {
             let closed = event(IncidentEventKind::Closed, hours(close));
-            assert!(s.close_incident(id, &closed).await.unwrap());
+            // The one across the start ended without a recovery (D-116).
+            let recovered = close != -1;
+            assert!(s.close_incident(id, &closed, recovered).await.unwrap());
         }
         ids.push(id);
     }
@@ -1110,6 +1117,8 @@ async fn a_checks_incidents_are_those_open_during_the_period(s: &dyn Storage) {
         .await
         .unwrap();
     assert_eq!(in_period[0].closed_at, Some(hours(-1)));
+    assert!(!in_period[0].recovered, "ended, not recovered");
+    assert!(in_period[1].recovered);
     assert_eq!(in_period[2].closed_at, None);
     assert!(during(3, 4).await.is_empty(), "none open between them");
     assert_eq!(
@@ -1121,14 +1130,14 @@ async fn a_checks_incidents_are_those_open_during_the_period(s: &dyn Storage) {
     assert_eq!(during(5, 6).await, [ids[3]], "still open");
 }
 
-async fn deleting_reports_keeps_probes_and_removing_a_probe_forgets_it(s: &dyn Storage) {
+async fn deleting_data_keeps_probes_and_purging_a_probe_forgets_its_heartbeat(s: &dyn Storage) {
     give_checks(s, "p1", "acme", &["a"]).await;
     give_checks(s, "p3", "zeta", &["c"]).await;
     ingest(s, "p1", "acme", now(), vec![device("a", true)]).await;
     ingest(s, "p2", "acme", now(), vec![device("b", true)]).await;
     ingest(s, "p3", "zeta", now(), vec![device("c", true)]).await;
 
-    s.delete_company_reports("acme").await.unwrap();
+    s.delete_company_data("acme").await.unwrap();
     assert!(s.probe_devices("p1").await.unwrap().is_empty());
     assert_eq!(
         s.company_probes("acme").await.unwrap().len(),
@@ -1141,12 +1150,273 @@ async fn deleting_reports_keeps_probes_and_removing_a_probe_forgets_it(s: &dyn S
         "other companies untouched"
     );
 
-    s.delete_probe_reports("p3").await.unwrap();
+    s.delete_probe_data("p3").await.unwrap();
     assert!(s.probe_devices("p3").await.unwrap().is_empty());
     assert_eq!(s.company_probes("zeta").await.unwrap().len(), 1);
 
-    s.remove_probe("p3").await.unwrap();
+    assert!(s.purge_probe("p3", now()).await.unwrap());
     assert_eq!(s.company_ids().await.unwrap(), ["acme"]);
+}
+
+/// A check incident of `probe` (check `c`, or the probe itself for `None`),
+/// opened at `at`.
+async fn open_incident_of(
+    s: &dyn Storage,
+    company: &str,
+    probe: &str,
+    check: Option<&str>,
+    at: DateTime<Utc>,
+) -> i64 {
+    let incident = StoredIncident {
+        id: 0,
+        company_id: company.into(),
+        company_name: company.into(),
+        site_id: "main".into(),
+        site_name: "main".into(),
+        probe_id: probe.into(),
+        probe_name: probe.into(),
+        check_id: check.map(str::to_string),
+        check_name: check.map(str::to_string),
+        severity: Status::Down,
+        status: Status::Down,
+        opened_at: at,
+        closed_at: None,
+        acknowledged_by: None,
+        acknowledged_at: None,
+        announced: true,
+        reminders: 0,
+        last_reminded_at: None,
+        escalated_at: None,
+        recovered: true,
+    };
+    let opened = StoredIncidentEvent {
+        at,
+        kind: IncidentEventKind::Opened,
+        username: None,
+        text: "Down".into(),
+    };
+    s.open_incident(&incident, &opened).await.unwrap()
+}
+
+async fn deleting_a_probe_keeps_its_data_and_ends_its_incidents(s: &dyn Storage) {
+    give_checks(s, "p1", "acme", &["a"]).await;
+    give_checks(s, "p2", "acme", &["b"]).await;
+    let early = now() - Duration::minutes(10);
+    ingest(s, "p1", "acme", early, vec![device("a", false)]).await;
+    ingest(s, "p2", "acme", early, vec![device("b", true)]).await;
+    let check = open_incident_of(s, "acme", "p1", Some("a"), early).await;
+    let stopped = open_incident_of(s, "acme", "p1", None, early).await;
+    let theirs = open_incident_of(s, "acme", "p2", Some("b"), early).await;
+
+    assert!(s.delete_probe("p1", &deleted_at(now())).await.unwrap());
+
+    // Its open incidents end at the deletion, not as recoveries.
+    for id in [check, stopped] {
+        let ended = s.incident(id).await.unwrap().unwrap();
+        assert_eq!(ended.closed_at, Some(now()), "incident {id}");
+        assert!(
+            !ended.recovered,
+            "incident {id}: a deletion is not a recovery"
+        );
+        let last = s.incident_events(id).await.unwrap().pop().unwrap();
+        assert_eq!(
+            (last.kind, last.username.as_deref(), last.text.as_str()),
+            (
+                IncidentEventKind::Closed,
+                Some("alice"),
+                "The probe was deleted"
+            )
+        );
+    }
+    assert_eq!(
+        s.incident(theirs).await.unwrap().unwrap().closed_at,
+        None,
+        "another probe's stays open"
+    );
+
+    // Everything it sent stays, owned by its company.
+    assert_eq!(s.probe_devices("p1").await.unwrap().len(), 1);
+    assert_eq!(s.check_results("acme", "a", 10).await.unwrap().len(), 1);
+    assert_eq!(results_in_history(s, "acme", "a").await, 1);
+    assert_eq!(s.probe_checks("p1").await.unwrap().len(), 1);
+
+    // Left out of active monitoring: the dashboard, the company's probes,
+    // its probe count and "stopped reporting".
+    let acme = s.dashboard_companies(&CompanyScope::All).await.unwrap();
+    assert_eq!(acme[0].total_probes, 1, "p2 only");
+    let probes = s.company_probes("acme").await.unwrap();
+    assert_eq!(probes.len(), 1);
+    assert_eq!(probes[0].probe_id, "p2");
+    let company = &s.companies(&CompanyScope::All).await.unwrap()[0];
+    assert_eq!(company.probe_count, 1);
+    let later = now() + Duration::hours(1);
+    let expired = s.expire_silent_probes(60, later).await.unwrap();
+    assert_eq!(expired, [("p2".to_string(), "acme".to_string())]);
+}
+
+async fn purging_a_probe_keeps_only_its_revoked_record(s: &dyn Storage) {
+    give_checks(s, "p1", "acme", &["a", "b"]).await;
+    give_checks(s, "p2", "acme", &["c"]).await;
+    ingest(
+        s,
+        "p1",
+        "acme",
+        now(),
+        vec![device("a", false), device("b", true)],
+    )
+    .await;
+    ingest(s, "p2", "acme", now(), vec![device("c", false)]).await;
+    open_incident_of(s, "acme", "p1", Some("a"), now()).await;
+    let theirs = open_incident_of(s, "acme", "p2", Some("c"), now()).await;
+    for key in ["a", "c", "probe_expiry:acme:p1", "probe_expiry:acme:p2"] {
+        s.upsert_alert_state(key, "Down", 2, true, now())
+            .await
+            .unwrap();
+    }
+    let probe = Scope::Probe {
+        probe_id: "p1".into(),
+    };
+    for scope in [check_scope("a"), probe.clone(), check_scope("c")] {
+        s.create_silence("acme", &scope, "r", None, now())
+            .await
+            .unwrap();
+    }
+    for scope in [probe, check_scope("b"), check_scope("c")] {
+        let window = hub_lib::model::NewWindowRequest {
+            scope,
+            reason: "r".into(),
+            timezone: "UTC".into(),
+            schedule: hub_lib::model::Schedule::Once {
+                start: "2026-03-11T00:00".into(),
+                end: "2026-03-11T01:00".into(),
+            },
+        };
+        s.create_maintenance_window("acme", &window, None, now())
+            .await
+            .unwrap();
+    }
+    s.create_command(&command("cmd", "p1", now()))
+        .await
+        .unwrap();
+    s.record_probe_inventory("p1", &Default::default(), now())
+        .await
+        .unwrap();
+
+    assert!(s.purge_probe("p1", now()).await.unwrap());
+
+    // The revoked registration stays: its ID, name, company and site.
+    let record = s.probe_record("p1").await.unwrap().expect("kept");
+    assert!(!record.is_active());
+    assert_eq!(
+        (
+            record.name.as_str(),
+            record.company_id.as_str(),
+            record.site_id.as_str()
+        ),
+        ("p1-name", "acme", "main")
+    );
+    assert_eq!(
+        (record.hostname, record.os, record.probe_version),
+        (None, None, None),
+        "nothing it said about itself"
+    );
+    assert_eq!(s.probe_inventory("p1").await.unwrap(), None);
+
+    // Nothing it sent, nor what was kept about its checks.
+    assert!(s.probe_checks("p1").await.unwrap().is_empty());
+    assert!(s.probe_devices("p1").await.unwrap().is_empty());
+    assert!(s.check_results("acme", "a", 10).await.unwrap().is_empty());
+    assert_eq!(results_in_history(s, "acme", "a").await, 0);
+    let incidents = s.incidents(&CompanyScope::All, None, 10).await.unwrap();
+    let ids: Vec<i64> = incidents.iter().map(|i| i.id).collect();
+    assert_eq!(ids, [theirs]);
+    assert!(s.alert_state("a").await.unwrap().is_none());
+    assert!(
+        s.alert_state("probe_expiry:acme:p1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(s.command("cmd").await.unwrap().is_none());
+    assert!(
+        s.all_probes()
+            .await
+            .unwrap()
+            .iter()
+            .all(|p| p.probe_id != "p1"),
+        "no heartbeat"
+    );
+
+    // Silences, windows and alert state: only the other probe's.
+    let silences = s.active_silences(now()).await.unwrap();
+    let scopes: Vec<_> = silences.iter().map(|s| &s.scope).collect();
+    assert_eq!(scopes, [&check_scope("c")]);
+    let windows = s.maintenance_windows("acme").await.unwrap();
+    let scopes: Vec<_> = windows.iter().map(|w| &w.scope).collect();
+    assert_eq!(scopes, [&check_scope("c")]);
+    assert!(s.alert_state("c").await.unwrap().is_some());
+    assert!(
+        s.alert_state("probe_expiry:acme:p2")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(s.check_results("acme", "c", 10).await.unwrap().len(), 1);
+
+    // A purged (or deleted) probe can be purged again; an unknown one can't.
+    assert!(s.purge_probe("p1", now()).await.unwrap());
+    assert!(!s.purge_probe("nobody", now()).await.unwrap());
+}
+
+async fn deleting_data_forgets_alert_state_and_keeps_checks_and_silences(s: &dyn Storage) {
+    give_checks(s, "p1", "acme", &["a"]).await;
+    give_checks(s, "p2", "zeta", &["z"]).await;
+    give_checks(s, "p3", "zeta", &["y"]).await;
+    for (probe, company, check) in [
+        ("p1", "acme", "a"),
+        ("p2", "zeta", "z"),
+        ("p3", "zeta", "y"),
+    ] {
+        ingest(s, probe, company, now(), vec![device(check, false)]).await;
+        s.upsert_alert_state(check, "Down", 2, true, now())
+            .await
+            .unwrap();
+        s.upsert_alert_state(
+            &format!("probe_expiry:{company}:{probe}"),
+            "expired",
+            0,
+            true,
+            now(),
+        )
+        .await
+        .unwrap();
+        s.create_silence(company, &check_scope(check), "r", None, now())
+            .await
+            .unwrap();
+    }
+
+    s.delete_probe_data("p1").await.unwrap();
+    assert!(s.alert_state("a").await.unwrap().is_none(), "starts afresh");
+    assert!(
+        s.alert_state("probe_expiry:acme:p1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(s.probe_record("p1").await.unwrap().unwrap().is_active());
+    assert_eq!(s.probe_checks("p1").await.unwrap().len(), 1);
+
+    s.delete_company_data("zeta").await.unwrap();
+    for key in ["z", "y", "probe_expiry:zeta:p2", "probe_expiry:zeta:p3"] {
+        assert!(s.alert_state(key).await.unwrap().is_none(), "{key}");
+    }
+    assert!(s.check_results("zeta", "z", 10).await.unwrap().is_empty());
+    assert_eq!(s.probe_checks("p2").await.unwrap().len(), 1);
+    assert_eq!(
+        s.active_silences(now()).await.unwrap().len(),
+        3,
+        "silences are people's settings: they stay"
+    );
 }
 
 async fn alert_state_round_trip_and_conditional_update(s: &dyn Storage) {
@@ -1844,16 +2114,32 @@ async fn probe_records_are_saved_listed_moved_and_revoked(s: &dyn Storage) {
             .unwrap()
     );
 
-    assert!(s.revoke_probe_record("p1", now()).await.unwrap());
+    assert!(s.delete_probe("p1", &deleted_at(now())).await.unwrap());
     assert!(!s.probe_record("p1").await.unwrap().unwrap().is_active());
-    // Enrolling the same key again re-activates it.
-    s.save_probe_record(&record("p1", "acme", "hq"))
-        .await
-        .unwrap();
-    assert!(s.probe_record("p1").await.unwrap().unwrap().is_active());
+    assert!(
+        !s.delete_probe("p1", &deleted_at(now())).await.unwrap(),
+        "deleted already"
+    );
+    assert!(!s.delete_probe("nobody", &deleted_at(now())).await.unwrap());
 
-    s.delete_probe_record("p2").await.unwrap();
-    assert!(s.probe_record("p2").await.unwrap().is_none());
+    assert!(s.purge_probe("p2", now()).await.unwrap());
+    let purged = s
+        .probe_record("p2")
+        .await
+        .unwrap()
+        .expect("the record stays");
+    assert!(!purged.is_active());
+    assert!(!s.purge_probe("nobody", now()).await.unwrap());
+}
+
+/// The event that ends a deleted probe's incidents.
+fn deleted_at(at: DateTime<Utc>) -> StoredIncidentEvent {
+    StoredIncidentEvent {
+        at,
+        kind: IncidentEventKind::Closed,
+        username: Some("alice".into()),
+        text: "The probe was deleted".into(),
+    }
 }
 
 /// `probe_id` asks to enroll with code `token_id`, as `service::probes::enroll` does.
@@ -1951,7 +2237,7 @@ async fn enrolling_refuses_a_revoked_probe_or_one_in_another_company(s: &dyn Sto
     );
 
     // Revoked: refused with any code, its own company's too; never revived.
-    s.revoke_probe_record("p1", now()).await.unwrap();
+    s.delete_probe("p1", &deleted_at(now())).await.unwrap();
     code(s, "acme-3", "acme", "hq", Some(1)).await;
     for (id, hash) in [("acme-3", "hash-acme-3"), ("zeta-1", "hash-zeta-1")] {
         assert_eq!(enroll(s, id, hash, "p1", now()).await, Enrollment::Revoked);
@@ -2110,8 +2396,8 @@ async fn checks_are_created_listed_updated_and_deleted_with_their_probe(s: &dyn 
     assert!(!s.delete_check(&CheckId("a-id".into())).await.unwrap());
     assert!(s.check(&CheckId("a-id".into())).await.unwrap().is_none());
 
-    // A probe's checks go with it.
-    s.delete_probe_record("p1").await.unwrap();
+    // A purged probe's checks go with its data.
+    s.purge_probe("p1", now()).await.unwrap();
     assert!(s.check(&changed.id).await.unwrap().is_none());
 }
 
@@ -2300,7 +2586,7 @@ async fn rotations_are_recorded_and_end_once_with_the_pins_probes_hold(s: &dyn S
         next: Some("bb".into()),
     };
     assert_eq!(s.active_probe_pins().await.unwrap(), vec![held]);
-    s.revoke_probe_record("p1", now).await.unwrap();
+    s.delete_probe("p1", &deleted_at(now)).await.unwrap();
     assert!(
         s.active_probe_pins().await.unwrap().is_empty(),
         "active only"
@@ -2832,8 +3118,8 @@ async fn commands_are_queued_delivered_completed_and_go_with_their_probe(s: &dyn
     );
     assert!(s.pending_commands("p1", done, 10).await.unwrap().is_empty());
 
-    // A probe's commands go with it.
-    s.delete_probe_record("p1").await.unwrap();
+    // A purged probe's commands go with it.
+    s.purge_probe("p1", now()).await.unwrap();
     assert!(s.command("old").await.unwrap().is_none());
     assert!(s.command("theirs").await.unwrap().is_some());
 }
@@ -2975,6 +3261,7 @@ async fn incidents_open_change_close_and_acknowledge_once(s: &dyn Storage) {
         reminders: 0,
         last_reminded_at: None,
         escalated_at: None,
+        recovered: true,
     };
     let event = |kind, minutes: i64, by: Option<&str>, text: &str| StoredIncidentEvent {
         at: now() + Duration::minutes(minutes),
@@ -3050,9 +3337,9 @@ async fn incidents_open_change_close_and_acknowledge_once(s: &dyn Storage) {
         .await
         .unwrap();
     let closed = event(IncidentEventKind::Closed, 5, None, "Recovered");
-    assert!(s.close_incident(a, &closed).await.unwrap());
+    assert!(s.close_incident(a, &closed, true).await.unwrap());
     assert!(
-        !s.close_incident(a, &closed).await.unwrap(),
+        !s.close_incident(a, &closed, true).await.unwrap(),
         "closed already"
     );
 

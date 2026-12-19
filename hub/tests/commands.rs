@@ -239,7 +239,7 @@ async fn unknown_kinds_and_revoked_probes_are_refused() {
 
     let revoked = hub
         .post_json(
-            &format!("/api/probes/{}/revoke", probe.id),
+            &format!("/api/probes/{}/delete", probe.id),
             Some(&owner),
             json!({}),
         )

@@ -292,28 +292,6 @@ pub(super) async fn discovery(
     }))
 }
 
-pub(super) async fn revoke(
-    pool: &SqlitePool,
-    id: &str,
-    now: DateTime<Utc>,
-) -> anyhow::Result<bool> {
-    let done = sqlx::query("UPDATE probes SET state = ?, revoked_at = ? WHERE id = ?")
-        .bind(PROBE_REVOKED)
-        .bind(now)
-        .bind(id)
-        .execute(pool)
-        .await?;
-    Ok(done.rows_affected() > 0)
-}
-
-pub(super) async fn delete(pool: &SqlitePool, id: &str) -> anyhow::Result<()> {
-    sqlx::query("DELETE FROM probes WHERE id = ?")
-        .bind(id)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // Enrollment codes
 // ---------------------------------------------------------------------------

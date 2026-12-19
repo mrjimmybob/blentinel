@@ -10,7 +10,7 @@ use crate::storage::{StoredIncident, StoredIncidentEvent};
 
 const COLUMNS: &str = "id, company_id, company_name, site_id, site_name, probe_id, probe_name, \
      check_id, check_name, severity, status, opened_at, closed_at, acknowledged_by, acknowledged_at, \
-     announced, reminders, last_reminded_at, escalated_at";
+     announced, reminders, last_reminded_at, escalated_at, recovered";
 
 fn status(row: &SqliteRow, column: &str) -> anyhow::Result<Status> {
     let text: String = row.get(column);
@@ -38,10 +38,11 @@ fn to_incident(row: &SqliteRow) -> anyhow::Result<StoredIncident> {
         reminders: u32::try_from(row.get::<i64, _>("reminders"))?,
         last_reminded_at: row.get("last_reminded_at"),
         escalated_at: row.get("escalated_at"),
+        recovered: row.get("recovered"),
     })
 }
 
-async fn insert_event(
+pub(super) async fn insert_event(
     conn: &mut SqliteConnection,
     id: i64,
     event: &StoredIncidentEvent,
@@ -242,13 +243,17 @@ pub(super) async fn close(
     pool: &SqlitePool,
     id: i64,
     event: &StoredIncidentEvent,
+    recovered: bool,
 ) -> anyhow::Result<bool> {
     let mut tx = super::write_transaction(pool).await?;
-    let done = sqlx::query("UPDATE incidents SET closed_at = ? WHERE id = ? AND closed_at IS NULL")
-        .bind(event.at)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    let done = sqlx::query(
+        "UPDATE incidents SET closed_at = ?, recovered = ? WHERE id = ? AND closed_at IS NULL",
+    )
+    .bind(event.at)
+    .bind(recovered)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     if done.rows_affected() == 0 {
         return Ok(false);
     }

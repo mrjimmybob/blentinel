@@ -285,7 +285,7 @@ pub(crate) fn AdminPage() -> impl IntoView {
                                             let on_delete = move |_: _| {
                                                 show(
                                                     "Delete Company Data",
-                                                    &format!("Delete all report data for \"{}\"? The probe heartbeat will remain.", c),
+                                                    &format!("Delete everything \"{}\"'s probes have sent: results, history and incidents? Its probes stay enrolled and keep reporting. This can't be undone.", c),
                                                     "/api/admin/delete-company-data",
                                                     &format!("{{\"company_id\":\"{}\"}}", c),
                                                 );
@@ -325,26 +325,18 @@ pub(crate) fn AdminPage() -> impl IntoView {
                                         key=|p: &AdminProbe| p.probe_id.clone()
                                         children=move |probe: AdminProbe| {
                                             let pid_del = probe.probe_id.clone();
-                                            let pid_rem = probe.probe_id.clone();
                                             let cid = probe.company_id.clone();
                                             let short_id = format!("{}…", crate::model::short_probe_id(&probe.probe_id));
-                                            let short_id2 = short_id.clone();
                                             let short_id_label = short_id.clone();
 
+                                            // Deleting or purging the probe itself: its
+                                            // company's page (D-116).
                                             let on_delete_data = move |_: _| {
                                                 show(
                                                     "Delete Probe Data",
-                                                    &format!("Delete all report data for probe \"{}\"? The heartbeat will remain.", short_id),
+                                                    &format!("Delete everything probe \"{}\" has sent: results, history and incidents? It stays enrolled and keeps reporting. This can't be undone.", short_id),
                                                     "/api/admin/delete-probe-data",
                                                     &format!("{{\"probe_id\":\"{}\"}}", pid_del),
-                                                );
-                                            };
-                                            let on_remove = move |_: _| {
-                                                show(
-                                                    "Remove Probe",
-                                                    &format!("Completely remove probe \"{}\"? This deletes all data and the heartbeat.", short_id2),
-                                                    "/api/admin/remove-probe",
-                                                    &format!("{{\"probe_id\":\"{}\"}}", pid_rem),
                                                 );
                                             };
 
@@ -356,7 +348,6 @@ pub(crate) fn AdminPage() -> impl IntoView {
                                                     </div>
                                                     <div class="admin-item-actions">
                                                         <button class="btn btn-warning" on:click=on_delete_data>"Delete Data"</button>
-                                                        <button class="btn btn-danger" on:click=on_remove>"Remove"</button>
                                                     </div>
                                                 </div>
                                             }

@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::model::{CheckInfo, CheckRequest, CompanyScope, ConfigSync, ProbeChecks, ProbeInfo};
 use crate::secrets::DataKey;
-use crate::service::probes::{ProbeError, ProbeResult, scoped_record};
+use crate::service::probes::{ProbeError, ProbeResult, active_record, scoped_record};
 use crate::service::scope;
 use crate::service::thresholds::{Levels, validate_check_limits};
 use crate::storage::{CheckRecord, ProbeRecord, SealedSecrets, Storage, StorageResult};
@@ -304,7 +304,7 @@ pub async fn create_check(
     by: &str,
     now: DateTime<Utc>,
 ) -> ProbeResult<CheckRecord> {
-    let record = scoped_record(store, scope, probe_id).await?;
+    let record = active_record(store, scope, probe_id).await?;
     validate(request)?;
     let checks = store.probe_checks(probe_id).await?;
     if checks.len() >= MAX_CHECKS_PER_PROBE {
@@ -347,7 +347,7 @@ pub async fn add_checks(
     by: &str,
     now: DateTime<Utc>,
 ) -> ProbeResult<(ProbeRecord, Vec<CheckRecord>, usize)> {
-    let record = scoped_record(store, scope, probe_id).await?;
+    let record = active_record(store, scope, probe_id).await?;
     if requests.is_empty() {
         return Err(ProbeError::Invalid("no checks to add".into()));
     }
@@ -413,7 +413,7 @@ pub async fn copy_checks(
     by: &str,
     now: DateTime<Utc>,
 ) -> ProbeResult<(ProbeRecord, Vec<CheckRecord>)> {
-    let target = scoped_record(store, scope, to).await?;
+    let target = active_record(store, scope, to).await?;
     scoped_record(store, scope, from).await?;
     if to == from {
         return Err(ProbeError::Invalid(
@@ -484,6 +484,7 @@ pub async fn update_check(
     now: DateTime<Utc>,
 ) -> ProbeResult<(CheckRecord, CheckRecord)> {
     let before = scoped_check(store, scope, id).await?;
+    active_record(store, scope, &before.probe_id).await?;
     validate(request)?;
     let checks = store.probe_checks(&before.probe_id).await?;
     let after = CheckRecord {
@@ -514,6 +515,7 @@ pub async fn delete_check(
     now: DateTime<Utc>,
 ) -> ProbeResult<CheckRecord> {
     let check = scoped_check(store, scope, id).await?;
+    active_record(store, scope, &check.probe_id).await?;
     store.delete_check(&check.id).await?;
     store.clear_check_silence(&check.id).await?;
     crate::service::incidents::on_check_deleted(store, &check.probe_id, check.id.as_str(), by, now)

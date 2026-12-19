@@ -30,7 +30,7 @@ Validation is one piece of code (`common::checks::CheckSpec::validate`), run by 
 Click a check's name, on its probe's page, its company's page or one of its incidents, to see its **history** (M6-02): for the last 24 hours, 7 days, 30 days or year, or for chosen whole days (UTC):
 
 - **Availability**: the Up and Warning results of those that were Up, Warning or Down. Unknown results and those during maintenance don't count.
-- **Incidents** that opened in the period, and the **MTTR** (mean time to recover): how long those that closed in it lasted, on average.
+- **Incidents** that opened in the period, and the **MTTR** (mean time to recover): how long those that closed in it lasted, on average. An incident ended because its probe or check was deleted counts as an incident and as downtime, but not in the MTTR: it never recovered (D-116).
 - The **status band**: a block per 5 minutes (24 hours), hour (7 and 30 days) or day (a year), coloured by its worst result. Gaps had no results. Above it, the incidents (click one to open it); below it, when results came during a maintenance window. Hover a block for its counts.
 - A chart per measured value: the response time (for kinds that measure one), then each metric. The line is the average, the shaded band the lowest to highest. Hover a point for its values.
 - The newest 50 **results** as the probe sent them, whatever the period.

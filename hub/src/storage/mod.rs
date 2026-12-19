@@ -401,11 +401,14 @@ pub trait ReportStore: Send + Sync {
     /// anchored here, because its data ends at (or before) its cutoff (D-26).
     async fn latest_report_at(&self) -> StorageResult<Option<DateTime<Utc>>>;
 
-    /// Delete all reports and history rollups of a company (its probes remain known).
-    async fn delete_company_reports(&self, company_id: &str) -> StorageResult<()>;
+    /// Delete data (D-116): every report (results and metrics), incident
+    /// (with its timeline) and history rollup recorded for the company, and
+    /// its checks' alert state. Revokes nothing: its probes keep their checks
+    /// and silences and keep reporting, so history starts again.
+    async fn delete_company_data(&self, company_id: &str) -> StorageResult<()>;
 
-    /// Delete all reports and history rollups of a probe (the probe remains known).
-    async fn delete_probe_reports(&self, probe_id: &str) -> StorageResult<()>;
+    /// Delete data (D-116) of one probe, as [`Self::delete_company_data`].
+    async fn delete_probe_data(&self, probe_id: &str) -> StorageResult<()>;
 
     /// What is wrong now in `scope` (M6-03): each enabled check whose latest
     /// result isn't Up, of a probe still reporting; and each probe that
@@ -484,9 +487,6 @@ pub trait ProbeStore: Send + Sync {
 
     /// Every known probe, by company then probe ID.
     async fn all_probes(&self) -> StorageResult<Vec<AdminProbe>>;
-
-    /// Forget a probe completely: its reports, history rollups and liveness record.
-    async fn remove_probe(&self, probe_id: &str) -> StorageResult<()>;
 }
 
 /// Alert decisions and silences.
@@ -734,11 +734,19 @@ pub trait ProbeRecordStore: Send + Sync {
         id: &str,
     ) -> StorageResult<Option<(common::discovery::Discovery, DateTime<Utc>)>>;
 
-    /// Refuse its reports from now on. `false` if no such probe.
-    async fn revoke_probe_record(&self, id: &str, now: DateTime<Utc>) -> StorageResult<bool>;
+    /// Delete the probe (D-116), in one transaction: revoke it at `ended.at`,
+    /// for good, and end each of its open incidents there with `ended`, not
+    /// as a recovery. Everything it sent stays, owned by its company.
+    /// `false` if no such active probe.
+    async fn delete_probe(&self, id: &str, ended: &StoredIncidentEvent) -> StorageResult<bool>;
 
-    /// Forget the probe record (its reports are removed separately).
-    async fn delete_probe_record(&self, id: &str) -> StorageResult<()>;
+    /// Purge the probe (D-116), in one transaction: revoke it at `now` (if it
+    /// isn't yet) and delete all data collected from it (reports, results,
+    /// metrics, incidents, rollups), its checks with their silences,
+    /// maintenance windows and alert state, its heartbeat and commands, and
+    /// what it said about itself (inventory, discovery, health). The revoked
+    /// record stays, so its key is still refused. `false` if no such probe.
+    async fn purge_probe(&self, id: &str, now: DateTime<Utc>) -> StorageResult<bool>;
 
     async fn create_enrollment_token(
         &self,
@@ -1176,6 +1184,9 @@ pub struct StoredIncident {
     pub last_reminded_at: Option<DateTime<Utc>>,
     /// When it was escalated (once).
     pub escalated_at: Option<DateTime<Utc>>,
+    /// `false`: it ended because its probe or check was deleted (D-116). It
+    /// counts as downtime up to then, but not in MTTR. `true` while open.
+    pub recovered: bool,
 }
 
 /// One line of an incident's timeline.
@@ -1253,8 +1264,14 @@ pub trait IncidentStore: Send + Sync {
         event: &StoredIncidentEvent,
     ) -> StorageResult<()>;
 
-    /// Close it at `event.at`, with `event`. `false` if it was closed already.
-    async fn close_incident(&self, id: i64, event: &StoredIncidentEvent) -> StorageResult<bool>;
+    /// Close it at `event.at`, with `event`: a recovery, or (`recovered`
+    /// `false`) the end of what it was about. `false` if it was closed already.
+    async fn close_incident(
+        &self,
+        id: i64,
+        event: &StoredIncidentEvent,
+        recovered: bool,
+    ) -> StorageResult<bool>;
 
     /// Acknowledge it by `event.username` at `event.at`, with `event`.
     /// `false` if it is closed or acknowledged already.

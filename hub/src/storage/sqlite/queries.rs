@@ -187,9 +187,16 @@ pub(super) async fn upsert_heartbeat(
     Ok(())
 }
 
+/// The heartbeat `hb` isn't a deleted probe's (D-116: a deleted probe is left
+/// out of active monitoring; its history stays). A heartbeat without a
+/// record counts as not deleted.
+pub(super) const NOT_DELETED: &str =
+    "NOT EXISTS (SELECT 1 FROM probes dp WHERE dp.id = hb.probe_id AND dp.state = 'revoked')";
+
 /// Scan for probes that have not reported within `timeout_secs` and flip them
 /// to `expired`.  Returns the list of newly-expired `(probe_id, company_id)`
-/// pairs so the caller can log or act on them.
+/// pairs so the caller can log or act on them. A deleted probe is never
+/// "stopped reporting" (D-116).
 pub(super) async fn check_expired_probes(
     pool: &SqlitePool,
     timeout_secs: u64,
@@ -200,19 +207,19 @@ pub(super) async fn check_expired_probes(
     let mut tx = super::write_transaction(pool).await?;
 
     // Snapshot which probes are about to expire (need the list for logging).
-    let expired: Vec<(String, String)> = sqlx::query_as::<_, (String, String)>(
-        "SELECT probe_id, company_id FROM probe_heartbeats
-         WHERE status = 'active' AND last_seen_at < ?1",
-    )
+    let expired: Vec<(String, String)> = sqlx::query_as::<_, (String, String)>(&format!(
+        "SELECT probe_id, company_id FROM probe_heartbeats hb
+         WHERE status = 'active' AND last_seen_at < ?1 AND {NOT_DELETED}"
+    ))
     .bind(cutoff)
     .fetch_all(&mut *tx)
     .await?;
 
     if !expired.is_empty() {
-        sqlx::query(
-            "UPDATE probe_heartbeats SET status = 'expired'
-             WHERE status = 'active' AND last_seen_at < ?1",
-        )
+        sqlx::query(&format!(
+            "UPDATE probe_heartbeats AS hb SET status = 'expired'
+             WHERE status = 'active' AND last_seen_at < ?1 AND {NOT_DELETED}"
+        ))
         .bind(cutoff)
         .execute(&mut *tx)
         .await?;
@@ -253,7 +260,7 @@ pub(super) async fn get_dashboard_companies(
         LEFT JOIN latest_reports lr    ON lr.probe_id = hb.probe_id
         LEFT JOIN reports r            ON r.id = lr.report_id
         LEFT JOIN check_results rs ON rs.report_id = lr.report_id
-        WHERE c.archived_at IS NULL AND {in_scope}
+        WHERE c.archived_at IS NULL AND {NOT_DELETED} AND {in_scope}
         GROUP BY hb.company_id
         ORDER BY hb.company_id ASC"
     );
@@ -309,7 +316,7 @@ pub(super) async fn get_company_probes(
     pool: &SqlitePool,
     company_id: &str,
 ) -> anyhow::Result<Vec<CompanyProbe>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(&format!(
         "WITH latest_reports AS (
             SELECT probe_id, MAX(id) AS report_id FROM reports GROUP BY probe_id
         )
@@ -325,10 +332,10 @@ pub(super) async fn get_company_probes(
         LEFT JOIN sites s              ON s.company_id = r.company_id AND s.id = r.site
         LEFT JOIN probes p             ON p.id = hb.probe_id
         LEFT JOIN check_results rs ON rs.report_id = lr.report_id
-        WHERE hb.company_id = ?1
+        WHERE hb.company_id = ?1 AND {NOT_DELETED}
         GROUP BY hb.probe_id
-        ORDER BY hb.last_seen_at DESC",
-    )
+        ORDER BY hb.last_seen_at DESC"
+    ))
     .bind(company_id)
     .fetch_all(pool)
     .await?;
@@ -460,90 +467,6 @@ pub(super) async fn get_all_probes(pool: &SqlitePool) -> anyhow::Result<Vec<Admi
         });
     }
     Ok(results)
-}
-
-/// Delete all reports and their results for a company (keeps heartbeats).
-pub(super) async fn delete_company_data(pool: &SqlitePool, company_id: &str) -> anyhow::Result<()> {
-    let mut tx = super::write_transaction(pool).await?;
-
-    sqlx::query(
-        "DELETE FROM check_results WHERE report_id IN (SELECT id FROM reports WHERE company_id = ?1)"
-    )
-        .bind(company_id)
-        .execute(&mut *tx)
-        .await?;
-
-    sqlx::query("DELETE FROM reports WHERE company_id = ?1")
-        .bind(company_id)
-        .execute(&mut *tx)
-        .await?;
-
-    sqlx::query("DELETE FROM incidents WHERE company_id = ?1")
-        .bind(company_id)
-        .execute(&mut *tx)
-        .await?;
-    super::history::delete_of(&mut tx, "company_id", company_id).await?;
-
-    tx.commit().await?;
-    Ok(())
-}
-
-/// Delete all reports and their results for a single probe (keeps heartbeat).
-pub(super) async fn delete_probe_data(pool: &SqlitePool, probe_id: &str) -> anyhow::Result<()> {
-    let mut tx = super::write_transaction(pool).await?;
-
-    sqlx::query(
-        "DELETE FROM check_results WHERE report_id IN (SELECT id FROM reports WHERE probe_id = ?1)",
-    )
-    .bind(probe_id)
-    .execute(&mut *tx)
-    .await?;
-
-    sqlx::query("DELETE FROM reports WHERE probe_id = ?1")
-        .bind(probe_id)
-        .execute(&mut *tx)
-        .await?;
-
-    sqlx::query("DELETE FROM incidents WHERE probe_id = ?1")
-        .bind(probe_id)
-        .execute(&mut *tx)
-        .await?;
-    super::history::delete_of(&mut tx, "probe_id", probe_id).await?;
-
-    tx.commit().await?;
-    Ok(())
-}
-
-/// Remove a probe entirely: delete its data AND its heartbeat row.
-pub(super) async fn remove_probe(pool: &SqlitePool, probe_id: &str) -> anyhow::Result<()> {
-    let mut tx = super::write_transaction(pool).await?;
-
-    sqlx::query(
-        "DELETE FROM check_results WHERE report_id IN (SELECT id FROM reports WHERE probe_id = ?1)",
-    )
-    .bind(probe_id)
-    .execute(&mut *tx)
-    .await?;
-
-    sqlx::query("DELETE FROM reports WHERE probe_id = ?1")
-        .bind(probe_id)
-        .execute(&mut *tx)
-        .await?;
-
-    sqlx::query("DELETE FROM incidents WHERE probe_id = ?1")
-        .bind(probe_id)
-        .execute(&mut *tx)
-        .await?;
-
-    super::history::delete_of(&mut tx, "probe_id", probe_id).await?;
-
-    sqlx::query("DELETE FROM probe_heartbeats WHERE probe_id = ?1")
-        .bind(probe_id)
-        .execute(&mut *tx)
-        .await?;
-
-    tx.commit().await?;
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------

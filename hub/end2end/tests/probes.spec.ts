@@ -1,5 +1,9 @@
+import { Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { COMPANY, PROBE_NAME, expect, test } from "./fixtures";
 
 test("the probe trusts the hub's signed answers", async () => {
@@ -65,9 +69,102 @@ test("the probe says how it is doing, and the fleet view shows it", async ({ log
 
 test("the company page lists the enrolled probe", async ({ loggedIn: page }) => {
   await page.goto(`/companies/${COMPANY}`);
+  // Active probes only: deleted ones are listed under Deleted probes (D-116).
   const row = page.locator(".probes-table tr", { hasText: PROBE_NAME });
-  await expect(row).toContainText("Active");
   await expect(row).toContainText("lab");
+  await expect(row.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Deleted probes" })).toHaveCount(0);
+});
+
+/**
+ * A probe of its own, enrolled with a code like a user's (`probe enroll`),
+ * in a folder of its own and never started: its id.
+ */
+async function enrollSpare(page: Page, company: string, name: string): Promise<string> {
+  const res = await page.request.post("/api/enrollment-codes", {
+    data: { company_id: company, site_id: "lab", probe_name: name, hub_url: process.env.E2E_BASE_URL },
+  });
+  expect(res.ok()).toBe(true);
+  const { code } = await res.json();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "blentinel-e2e-spare-"));
+  try {
+    const exe = path.join(dir, path.basename(process.env.E2E_PROBE_EXE!));
+    fs.copyFileSync(process.env.E2E_PROBE_EXE!, exe);
+    const out = execFileSync(exe, ["enroll", code], { cwd: dir, encoding: "utf8", timeout: 60_000 });
+    expect(out).toContain("Enrolled with");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const probes = await (await page.request.get("/api/probes")).json();
+  return probes.find((p: { company_id: string; name: string }) => p.company_id === company && p.name === name).id;
+}
+
+/** The probe's state as the hub has it: "active" or "revoked". */
+async function stateOf(page: Page, id: string): Promise<string> {
+  const probes = await (await page.request.get("/api/probes")).json();
+  return probes.find((p: { id: string }) => p.id === id).state;
+}
+
+test("Delete keeps a probe's history and Purge removes it, each once confirmed", async ({ loggedIn: page }) => {
+  // A company of its own, so the shared probe the other tests read is untouched.
+  const company = "e2e-retired";
+  expect((await page.request.post("/api/companies", { data: { id: company, name: "Retired probes" } })).ok()).toBe(true);
+  expect((await page.request.post(`/api/companies/${company}/sites`, { data: { id: "lab", name: "lab" } })).ok()).toBe(true);
+  const kept = await enrollSpare(page, company, "kept-probe");
+  const gone = await enrollSpare(page, company, "gone-probe");
+
+  await page.goto(`/companies/${company}`);
+  const active = page.locator(".probes-table").first();
+  const keptRow = active.locator("tr", { hasText: "kept-probe" });
+  const modal = page.locator(".modal");
+
+  // Cancel changes nothing.
+  await keptRow.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(modal.getByRole("heading", { name: "Delete probe" })).toBeVisible();
+  await expect(modal).toContainText('Delete "kept-probe"?');
+  await expect(modal).toContainText("Everything it sent stays");
+  await modal.getByRole("button", { name: "Cancel" }).click();
+  await expect(modal).toHaveCount(0);
+  expect(await stateOf(page, kept)).toBe("active");
+
+  // Delete: it moves to Deleted probes, with a link to its page.
+  await keptRow.getByRole("button", { name: "Delete", exact: true }).click();
+  await modal.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(modal).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Deleted probes" })).toBeVisible();
+  const deletedRow = page.locator("tr.inactive", { hasText: "kept-probe" });
+  await expect(deletedRow).toHaveCount(1);
+  await expect(deletedRow.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
+  await expect(keptRow).toHaveCount(0);
+  expect(await stateOf(page, kept)).toBe("revoked");
+
+  // Purge: confirmed with its own, stronger button.
+  const goneRow = active.locator("tr", { hasText: "gone-probe" });
+  await goneRow.getByRole("button", { name: "Purge", exact: true }).click();
+  await expect(modal.getByRole("heading", { name: "Purge probe" })).toBeVisible();
+  await expect(modal).toContainText("This can't be undone");
+  await modal.getByRole("button", { name: "Purge for good" }).click();
+  await expect(modal).toHaveCount(0);
+  await expect(page.locator(".probes-table tr:not(.inactive)", { hasText: "gone-probe" })).toHaveCount(0);
+  expect(await stateOf(page, gone)).toBe("revoked");
+  await expect(page.locator(".info-text", { hasText: "No probes yet" })).toBeVisible();
+
+  // The deleted probe's page says so, and so does the fleet view.
+  await deletedRow.getByRole("link", { name: "kept-probe" }).click();
+  await expect(page).toHaveURL(new RegExp(`/probes/${kept}$`));
+  await expect(page.locator("strong", { hasText: "Deleted" })).toBeVisible();
+  await page.goto("/probes");
+  await expect(page.locator(".fleet-table tbody tr", { hasText: "kept-probe" }).locator(".fleet-badge")).toHaveText("DELETED");
+
+  // A deleted probe can still be purged, from Deleted probes.
+  await page.goto(`/companies/${company}`);
+  await page.locator("tr.inactive", { hasText: "kept-probe" }).getByRole("button", { name: "Purge", exact: true }).click();
+  await expect(modal).toContainText('Purge "kept-probe"?');
+  await modal.getByRole("button", { name: "Purge for good" }).click();
+  await expect(modal).toHaveCount(0);
+
+  // Leave the dashboard as the other tests expect it.
+  await page.request.post(`/api/companies/${company}/archive`, { data: { archived: true } });
 });
 
 test("Add probe shows a code once, and it can be revoked", async ({ loggedIn: page }) => {
@@ -125,4 +222,7 @@ test("a Viewer sees the probes but can't add any", async ({ viewer: page }) => {
   await page.goto(`/companies/${COMPANY}`);
   await expect(page.locator(".probes-table")).toContainText(PROBE_NAME);
   await expect(page.getByRole("button", { name: "Add probe" })).toHaveCount(0);
+  // Delete and Purge are data management (D-116): Owner and Admin only.
+  await expect(page.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Purge", exact: true })).toHaveCount(0);
 });

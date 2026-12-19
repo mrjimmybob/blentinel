@@ -16,7 +16,9 @@ fn fmt_time(t: DateTime<Utc>) -> String {
 const COMPANY_QUERY: &str = "SELECT c.id, c.name, c.notes, c.contact_name, c.contact_email,
         c.contact_phone, c.created_at, c.reviewed_at, c.archived_at, c.discovery_allowed,
         (SELECT COUNT(*) FROM sites s WHERE s.company_id = c.id) AS site_count,
-        (SELECT COUNT(*) FROM probe_heartbeats h WHERE h.company_id = c.id) AS probe_count
+        (SELECT COUNT(*) FROM probe_heartbeats hb WHERE hb.company_id = c.id
+            AND NOT EXISTS (SELECT 1 FROM probes dp
+                            WHERE dp.id = hb.probe_id AND dp.state = 'revoked')) AS probe_count
      FROM companies c";
 
 fn to_company(row: &SqliteRow) -> CompanyInfo {
